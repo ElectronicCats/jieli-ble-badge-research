@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, call
 
-from recover import FLASH_SIZE, SECTOR, program_sectors, verified_backup
+from recover import FLASH_SIZE, MAC_START, SECTOR, check_identity, program_sectors, verified_backup
 
 
 class RecoveryTests(unittest.TestCase):
@@ -46,3 +46,25 @@ class RecoveryTests(unittest.TestCase):
         program_sectors(None, current, bytes(FLASH_SIZE), write, read)
         write.assert_called_once()
         read.assert_called_once_with(None, SECTOR, SECTOR, progress=False)
+
+    def test_identity_requires_complete_read_and_real_address(self):
+        original = bytearray(FLASH_SIZE)
+        for value in (0, 255):
+            original[MAC_START:MAC_START + 6] = bytes([value]) * 6
+            with self.assertRaises(RuntimeError):
+                check_identity(original, original)
+        original[MAC_START:MAC_START + 6] = b"sample"
+        check_identity(original, original)
+        with self.assertRaises(RuntimeError):
+            check_identity(original[:-1], original)
+        with self.assertRaises(RuntimeError):
+            check_identity(bytes(FLASH_SIZE), original)
+
+    def test_failed_write_stops_before_header(self):
+        current = bytearray(FLASH_SIZE)
+        current[0] = current[SECTOR] = 1
+        write = Mock(return_value="ERR write")
+        read = Mock(return_value=current[SECTOR:2 * SECTOR])
+        with self.assertRaisesRegex(RuntimeError, "Sector write failed"):
+            program_sectors(None, current, bytes(FLASH_SIZE), write, read)
+        self.assertEqual(write.call_args_list, [call(None, SECTOR, bytes(SECTOR))] * 2)

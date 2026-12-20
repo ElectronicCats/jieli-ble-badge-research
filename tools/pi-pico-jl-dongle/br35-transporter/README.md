@@ -2,8 +2,8 @@
 
 The BG02 (LJ733_MB_V1.5) has been successfully dumped using this read-only
 adaptation of [FM-1-transporter](https://github.com/kurogedelic/FM-1-transporter).
-The upstream project is MIT licensed, and its checkout retains its copyright
-and license. The patch and preparation script reproduce the firmware tested
+The [upstream copyright and MIT license](LICENSE.fm1) accompany the patches.
+The source revision is `14fd4dfe08b5afb403693142b07fcb21a95092ba`. The patch and preparation script reproduce the firmware tested
 on the BG02, including the USB_KEY handshake, PIO USB host, and BR35 RAM loader.
 See [BG02 hardware research](../../../docs/bg02-hardware.md) for the acquisition
 record and the actual flash geometry.
@@ -106,7 +106,18 @@ factory backups and use the factory-matched CODE image created by
 python recover.py --port COM9 --backup /path/to/private/backup --code code.bin program
 ```
 
-The tool checks the unit's flash identity, live MAC and expected CODE bytes.
+Before opening the serial port, the tool verifies the V35922 reference,
+the geometry, application and file CRCs, erased tail and original factory
+trailer on the bytes it will use. It then checks the unit's flash identity,
+live MAC and expected CODE bytes. CRCs detect accidental corruption and
+cannot authenticate the source of a package.
+
+**Recovery limit.** Both operations require a matching live MAC and two
+complete, identical original V35922 dumps. A blank, damaged or mismatched
+identity sector prevents automatic recovery. Keep the original backups
+and pre-write snapshot. Never substitute data from another badge.
+A wired CODE image captured after OTA can differ from the prepared
+image. Use an exact live readback for `--previous-code` in that case.
 To actually write the CODE region and fully verify the result, save a new
 pre-write snapshot and request execution:
 
@@ -117,10 +128,12 @@ python recover.py --port COM9 --backup /path/to/private/backup --code code.bin -
 Subsequent test builds may pass `--previous-code` with the exact verified
 CODE image currently installed. Only changed sectors are written, with
 the boot header sector last. The factory data regions outside CODE are
-retained. On a reported failure, the tool attempts to recover the pre-write
+retained. The tool verifies the saved snapshot before writing. On a reported
+failure during programming it attempts to recover the pre-write
 snapshot and verifies the result if the loader remains available.
 
-To restore the original full flash, preview the restoration and then add
+Restoring rewrites every changed sector, including settings and resources.
+It has no automatic rollback. Preview the restoration first and then add
 `--execute` when ready:
 
 ```sh
