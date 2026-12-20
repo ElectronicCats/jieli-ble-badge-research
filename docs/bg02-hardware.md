@@ -24,11 +24,14 @@ tested badge. Recheck the layout if resources have changed since acquisition.
 | Repeat wireless installs | Wired V10, then V10 → V11 → V12 → V13 over BLE. V13 powered off and woke twice. |
 | Still unverified | Direct V35922 → V13, XL9853 hardware, other PCB revisions, individual tools such as Scanner, and off-state current. |
 
-V4 through V13 are local build labels used to distinguish tests. The patch
-corresponds to V13 (`BG02 OTA 4`). For input diagnostics, add
-`BG02_INPUT_DEBUG=1` to the SDK make command in a clean build.
-The optional blue overlay retains the `BG02 V8` diagnostic label and
-shows the heartbeat, LCD ID, ADC readings and touch counters.
+V4 through V13 are historical test labels. V13 (`BG02 OTA 4`) was the
+last build tested on hardware. The revised code displays `BG02 UPDATE`.
+It locks Back and the long-press gesture when the native RCSP inquiry
+is accepted and releases the lock on a failed download or aborted connection.
+The revised controls still need a physical test, including failure and retry.
+
+To display the `BG02 INPUT` overlay with heartbeat, LCD ID, ADC values and
+touch counters, add `BG02_INPUT_DEBUG=1` to a clean SDK menu build.
 
 ## Identified hardware
 
@@ -164,21 +167,23 @@ volume. Every sector in `[0x1A4000, 0x1FB000)` was erased in both backups.
 
 ## Build and packaging
 
-The Linux build wrapper accepts the following command after
+Install all native post-build tools, including `isd_download`. The Linux wrapper accepts the following command after
 [SDK setup](build-badge-firmware.md). The hardware tests used the manual
 Windows workflow below. Linux compilation for BG02 remains unverified.
 
 ```sh
-scripts/build-badge-fw.sh --board bg02 --ota custom-bg02.ufw --stock-dump /path/to/private/bg02-read1.bin
+scripts/build-badge-fw.sh --board bg02 --ota ../custom-bg02.ufw --stock-dump /path/to/private/bg02-read1.bin
 ```
 
 Keep using the original factory backup for subsequent builds. The offline
 check verifies the factory application and three V35922 update routines,
 both area tables, the empty data and staging ranges, the UFW directory,
 flash and OTA member CRCs and the loader size against both staging limits.
+The wrapper also compares the packaged application with the current `app.bin`.
+Passing `--app-bin` to the standalone inspector performs the same comparison.
 It cannot check the current contents of a live badge.
 
-The Windows V13 application was 984,352 bytes. The packed flash member
+The Windows V13 application was 984,352 bytes. Its packed flash member
 was `0xF6000` bytes with a declared `0xF9000`-byte PRCT region.
 
 ### Windows build
@@ -266,7 +271,7 @@ the private original backup path and keep all artifacts outside the repository.
 python tools/ufw-repack/make_app_only_ufw.py ../bg02-package/update.ufw ../bg02-package/app-only.ufw
 python scripts/inject_chipkey.py --ufw ../bg02-package/app-only.ufw --output ../bg02-package/rekeyed.ufw --chipkey 0xB165
 python scripts/fix_area_table.py ../bg02-package/rekeyed.ufw -o ../bg02-package/custom-bg02.ufw --oem /path/to/private/bg02-read1.bin --chipkey 0xB165
-python scripts/inspect_bg02_ota.py /path/to/private/bg02-read1.bin ../bg02-package/custom-bg02.ufw
+python scripts/inspect_bg02_ota.py /path/to/private/bg02-read1.bin ../bg02-package/custom-bg02.ufw --app-bin ../bg02-package/app.bin
 ```
 
 The packer's VM warning applies to the default staging path. See the
@@ -283,7 +288,7 @@ python scripts/prepare_bg02_code.py ../bg02-package/custom-bg02.ufw /path/to/pri
 ```
 
 The script verifies both area tables and the candidate's app and file CRCs
-before creating the 0xF9000-byte CODE image.
+before creating the 0xF9000-byte CODE image. It refuses to overwrite an existing output.
 
 ## BLE OTA
 
@@ -304,19 +309,27 @@ different unit. Keep the original backup private. The UFW packaging step
 uses its resource directory. Never restore an entire flash dump from
 another badge. A matching BLE name alone cannot establish flash geometry.
 
-With the local `qix-ble` package installed, set `$badge` to the target's
-BLE address and use the full path to your checked UFW in place of
-`custom-bg02.ufw`. The first two commands query device information and
-eligibility. An accepted inquiry does not prove capacity. The final command starts the write. On Linux the CLI can
-refresh the host bond.
+Use the local `qix-ble` client. Set `$badge` to the intended device's BLE
+address and `$image` to the exact UFW that passed the offline checks.
 
 ```powershell
 $env:PYTHONUTF8 = '1'
 $badge = Read-Host 'Badge BLE address'
+$image = (Resolve-Path '../bg02-package/custom-bg02.ufw').Path
 qix sysinfo $badge --kind target
-qix -v rcsp-flash $badge custom-bg02.ufw --check-app --probe-only --json
-# Run separately after reviewing the target and the eligibility result.
-qix -v rcsp-flash $badge custom-bg02.ufw --check-app --timeout 10 --relink-delay 7
+```
+
+`--check-app` confirms normal application mode only. It cannot identify
+the PCB, inspect the flash layout or tell whether a package belongs to
+this badge. Keep authentication enabled. Avoid using `--probe-only` as
+a passive check. The client stops after E2, but the single-bank SDK
+can already begin preparing the loader when it accepts that inquiry.
+
+After reviewing the target and recovery plan, the following command
+starts the update. On Linux the client can refresh the host bond.
+
+```powershell
+qix -v rcsp-flash $badge $image --check-app --timeout 10 --relink-delay 7
 ```
 
 The test used a private instrumented runner around the same
@@ -376,7 +389,8 @@ Keep the Update screen open and let the CLI handle both connections.
 ```powershell
 $env:PYTHONUTF8 = '1'
 $badge = Read-Host 'Badge BLE address'
-qix -v rcsp-flash $badge custom-bg02.ufw --check-app --timeout 10 --relink-delay 7
+$image = (Resolve-Path '../bg02-package/custom-bg02.ufw').Path
+qix -v rcsp-flash $badge $image --check-app --timeout 10 --relink-delay 7
 ```
 
 V10 reported normal application mode. E8 announced 68,714 loader bytes,
@@ -419,6 +433,10 @@ The following addresses use the factory application load base `0x0C000100`.
   Content on another badge can reduce this space.
 
 ## Panel selection from the stock application
+
+The BG02 driver uses configuration values and initialization commands
+recovered from a private V35922 dump. The inspection scripts reproduce the
+panel and input findings locally. No stock firmware image is required in Git.
 
 The two panel registrations were recovered from the initialized data in the
 V35922 application's LZ4 stream. The linked app base is `0x0C000100` and
@@ -493,7 +511,9 @@ the PC GPIO registers (`0xFD3208` register window). The interrupt setup at
 `0x0C004D04` configures PB8. The task reads seven bytes from register 0 at
 `0x0C004DBA`, with the finger count in byte 2, X in bytes 3–4 and Y in bytes
 5–6. PC3 is shared with the LCD reset. In the port, LCD initialization owns
-PC3 and the touch task starts after panel initialization. The port uses hardware I²C0 and PB8's falling-edge IRQ.
+PC3 and the touch task starts after panel initialization. The port polls hardware I²C0 about
+every 20 ms. The optional diagnostic counts samples where PB8 is low.
+The falling-edge interrupt configuration above belongs to the stock firmware.
 
 The V8 diagnostic screen reported `TP C1`, 4,930 successful reads and
 last coordinates (100, 211). Tapping Settings and Back confirmed that

@@ -1,7 +1,7 @@
 # scripts/
 
 Loose helper scripts for building, packaging, and patching JieLi AC707N/BR35
-("E87") firmware, plus a couple of environment-setup and mirroring utilities.
+firmware for E87, DG01 and BG02, plus a couple of environment-setup and mirroring utilities.
 
 All scripts anchor themselves to the repo root via `$(dirname "$0")/..` (bash) or
 `Path(__file__).parents[...]` (python), so they can be invoked from anywhere;
@@ -12,7 +12,7 @@ paths below are shown relative to the repo root.
 | Script | What it does | Invocation |
 |---|---|---|
 | `setup-badge-build.sh` | One-shot, idempotent setup of everything the badge build needs: pi32v2 toolchain (delegates to `setup-jieli-toolchain.sh`), the vanilla JieLi SDK submodule (shallow anonymous clone), `patches/badge/badge-menu.patch` applied onto it, the 7 native Linux post-build tools (public `pkgman.jieliapp.com/s/linux-postbuild`, sha256-checked) into `SDK/tools/linux/`, and the chipkey into the SDK download dir. Re-runnable; skips whatever is already in place. | `scripts/setup-badge-build.sh [--chipkey <id>\|none] [--skip-toolchain] [--skip-postbuild]` |
-| `build-badge-fw.sh` | Builds the custom badge-menu firmware (`make MENU=1`), after checking every prerequisite up front and raising `ulimit -n` itself, then verifies the artifacts — so a build that produced nothing cannot report success. With `--ota` it also splices the fresh `app.bin` into a flashable BLE-OTA `.ufw` via `tools/ufw-repack/swap_app.py`. | `scripts/build-badge-fw.sh [--clean] [--chipkey <id>\|none] [--ota [PATH]] [--no-menu]` |
+| `build-badge-fw.sh` | Build and optionally package an E87 Qix or DG01/BG02 native RCSP image. BG02 requires a private V35922 backup and the native post-build tools for OTA. See [board comparison](../docs/build-badge-firmware.md#board-comparison). | `scripts/build-badge-fw.sh [--board e87\|dg01\|bg02] [--clean] [--chipkey <id>] [--ota [PATH]] [--stock-dump PATH] [--no-menu]` |
 
 Full guide + troubleshooting: **[docs/build-badge-firmware.md](../docs/build-badge-firmware.md)**.
 
@@ -50,7 +50,8 @@ Full guide + troubleshooting: **[docs/build-badge-firmware.md](../docs/build-bad
 | `check_dg01_geometry.py` | Checks the DG01 or BG02 factory area table, including the JLFS entry header CRCs, `app_dir_head`, and the RESFS preserve flag. A BG02 image needs the 2 MiB geometry. Deliberate resource restore images can pass `--allow-resfs-member`. | `python3 scripts/check_dg01_geometry.py <flash.bin\|*.ufw> [chipkey_hex] [--board dg01\|bg02] [--allow-resfs-member]` |
 | `inspect_bg02_panels.py` | Recovers the two LCD registrations and initialization command tables from a private BG02 V35922 stock backup. Validates the application CRC before decoding. | `python3 scripts/inspect_bg02_panels.py /path/to/bg02-read1.bin` |
 | `inspect_bg02_inputs.py` | Recovers the factory ADKEY divider configuration, hardware reset setting and two I²C controller configurations from the private BG02 V35922 stock backup. | `python3 scripts/inspect_bg02_inputs.py /path/to/bg02-read1.bin` |
-| `inspect_bg02_ota.py` | Compares a BG02 app-only UFW's BLE RCSP loader with the V35922 factory resource window offline. See the [hardware trial](../docs/bg02-hardware.md#windows-ota-trial) for runtime results. | `python3 scripts/inspect_bg02_ota.py /path/to/bg02-read1.bin custom-bg02.ufw` |
+| `bg02_image.py` | Shared offline checks for application and JLFS file integrity, the wired CODE tail and the factory trailer. | Imported by the BG02 tools. |
+| `inspect_bg02_ota.py` | Compares a BG02 app-only UFW's BLE RCSP loader with the V35922 and custom staging windows offline. With `--app-bin`, checks the embedded application against the current build. See the [hardware trial](../docs/bg02-hardware.md#windows-ota-trial) for runtime results. | `python3 scripts/inspect_bg02_ota.py /path/to/bg02-read1.bin custom-bg02.ufw --app-bin app.bin` |
 | `prepare_bg02_code.py` | Verifies the candidate UFW and factory area tables and CRCs, then prepares the 0xF9000-byte wired CODE image with the original factory trailer. | `python3 scripts/prepare_bg02_code.py custom-bg02.ufw /path/to/bg02-read1.bin code.bin` |
 | `patch_config_dat.py` | Patches a JCRT `config.dat` in place (or writes `.patched.dat`), recomputing per-item, item-head, and self CRCs. Can set the `ver_info` VER field or replace a named item's full payload (same size only). | `python3 scripts/patch_config_dat.py <config.dat> [--ver-info-ver 0x9901] [--set-payload <name> <hex>] [--in-place] [--dry-run]` |
 

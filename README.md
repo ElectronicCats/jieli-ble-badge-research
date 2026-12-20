@@ -1,8 +1,9 @@
 # jieli-ble-badge-research
 
-Reverse-engineering a **$10 JieLi AC707N / BR35 e-badge (E87 & DG01)** — round 360×360 RGB565 display,
-AXS5106L capacitive touch, 2 ADKEY buttons, 4 MB NOR flash, BLE — and flashing **100 % custom
-firmware onto a sealed OEM badge over BLE**: no USB, no opening the case, no loader.
+Reverse-engineering JieLi AC707N / BR35 BLE badges and their firmware update paths.
+The E87 and DG01 use 360×360 displays and 4 MiB flash. The experimental
+[BG02 / LJ733_MB_V1.5](docs/bg02-hardware.md) target has a 240×240 panel and
+2 MiB flash. Each target needs its own image.
 
 <!-- TODO: photo of the badge running the custom firmware goes here, plus a screenshot of the
      BLE-scanner screen next to "Custom firmware features". -->
@@ -18,8 +19,9 @@ Talk in youtube
 
 ## The badge
 
-A cheap consumer "e-badge" / otaku name badge built on JieLi's **AC707N** (BR35 family) BT/BLE
-SoC. Confirm you have the right unit before flashing anything:
+The specifications and prebuilt walkthrough below describe the **E87**.
+For the DG01 see the [board comparison](docs/build-badge-firmware.md#board-comparison).
+For BG02, [start with the hardware and recovery notes](docs/bg02-hardware.md).
 
 | | |
 |---|---|
@@ -86,6 +88,12 @@ has also been tested for [BG02](docs/bg02-hardware.md#windows-build). Full list 
 
 ## Before you flash
 
+> **BG02 owners** should skip the prebuilt E87 image and the 4 MiB dump example.
+> The BG02 workflow needs a private factory backup before the first install.
+> Verify the PCB, the V35922 factory application and the available space before
+> packaging. Later updates use **Settings → Update** over native BLE RCSP.
+> The loader writes into the resource area, so keep the wired recovery path available.
+
 ⚠️ A failed OTA can require USB-ISP recovery. Every one of these will make a flash fail, and some
 fail *silently*:
 
@@ -104,6 +112,9 @@ fail *silently*:
   [Pico W reader](tools/pi-pico-jl-dongle/br35-transporter) has been tested on BG02).
 
 ## Quick start
+
+The prebuilt flash and 4 MiB recovery examples in this section apply to
+the E87. For 2 MiB BG02 units use the [dedicated workflow](docs/bg02-hardware.md).
 
 - **Flash the prebuilt firmware over BLE** (OEM→custom and custom→custom) — read
   [Before you flash](#before-you-flash) first:
@@ -135,7 +146,7 @@ fail *silently*:
   scripts/build-badge-fw.sh --board dg01 --ota  # …for the DG01 wristband instead
   scripts/build-badge-fw.sh --board bg02 --ota --stock-dump /path/to/private/bg02-read1.bin
   ```
-  Choose the target for your hardware. The [E87 and DG01](docs/build-badge-firmware.md#two-boards-e87-and-dg01)
+  Choose the target for your hardware. The [E87 and DG01](docs/build-badge-firmware.md#board-comparison)
   use different panels, controls and update protocols. The experimental
   [BG02 / LJ733_MB_V1.5](docs/bg02-hardware.md) has a 2 MiB flash layout
   and requires a private factory backup for packaging. Its guide covers
@@ -245,27 +256,23 @@ research tools plus an on-device UI driven entirely from the badge. Its features
 
 ## Contributing
 
-The firmware code added by the patch lives, in order of size:
-
-| File | Added | What |
-|---|---|---|
-| `SDK/apps/common/ui/lvgl_v8/lvgl_main.c` | +1358 | The badge menu, spoofer, mouse and scanner screens |
-| `SDK/apps/common/third_party_profile/jieli/rcsp/qix_ota_server.c` | +577 | The Qix FD00 OTA server the custom serves |
-| `SDK/apps/watch/board/br35/board_ac707n_demo/board_ac707n_demo.c` | +438 | Board bring-up (display, touch, keys) |
-| `SDK/apps/common/third_party_profile/jieli/rcsp/qix_raw_flash.c` | +351 | The `0xD0–0xD4` raw-flash service |
-
-(Of the patch's ~15.5 k added lines, ~10.7 k are two embedded image headers; the real code delta
-is ~4.8 k.) Edit inside the SDK worktree, rebuild, then regenerate the patch — recipe in
-[docs/build-badge-firmware.md](docs/build-badge-firmware.md#6-modifying-the-firmware).
+The firmware lives in `patches/badge/badge-menu.patch`. The main entry points
+under `SDK/` are `apps/common/ui/lvgl_v8/lvgl_main.c` for the menu and power
+controls, `apps/watch/board/br35/board_ac707n_demo/` for panel and input setup,
+and `apps/common/update/update.c` for BG02 loader staging. Edit in the SDK
+worktree, rebuild and [regenerate the patch](docs/build-badge-firmware.md#6-modifying-the-firmware).
 
 Tests — **there is no CI yet, so run them before opening a PR**:
 
 ```sh
-( cd tools/qix-ble  && python3 -m pytest tests/ -q )   # 250 tests, mocked transport
-( cd tools/baji-ble && python3 -m pytest tests/ -q )   # 61 tests
+( cd tools/qix-ble  && python3 -m pytest tests/ -q )   # mocked transport
+( cd tools/baji-ble && python3 -m pytest tests/ -q )   # mocked transport
+python3 -m unittest discover -s scripts -p test_bg02_ota.py
+python3 -m unittest discover -s tools/pi-pico-jl-dongle/br35-transporter -p test_recover.py
 ```
 
-They cover protocol/packing logic against a mocked transport — **no test touches real BLE or real
+Install the local `qix-ble[dev,media]` and `baji-ble[dev]` packages first. The Baji AE00 tests
+import `dbus-fast` even on Windows. These tests cover host logic with synthetic data and mocks — **no test touches real BLE or real
 hardware**, so a green suite is not evidence that a flash works.
 
 ## Security note — device chipkey
