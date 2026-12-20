@@ -356,29 +356,32 @@ class RcspOtaUpdater:
         log.warning("peripheral still connected after %.0fs", timeout)
         return False
 
-    def looks_like_loader(self, timeout: float = 6.0) -> bool:
-        """0x03 GetTargetInfo, then check attr 9 byte0 (mandatory_upgrade_flag).
-
-        This is the SDK's own pass-2 gate: `TargetInfoResponse.isMandatoryUpgrade()`.
-        On the running app it is 0; on the loader it is 1."""
+    def mandatory_upgrade_flag(self, timeout: float = 6.0) -> int | None:
+        """Read GetTargetInfo attr 9. An absent or malformed flag is unknown."""
         sn = self._send_command(0x03, bytes.fromhex("ffffffff") + b"\x00")
         inner = self._wait_response(0x03, sn, timeout)
+        if inner.status not in (None, 0):
+            return None
         tlv = inner.payload
         i = 0
         while i + 2 <= len(tlv):
             ln = tlv[i]
-            if ln == 0:
+            if ln == 0 or i + 1 + ln > len(tlv):
                 break
             ty = tlv[i + 1]
             data = tlv[i + 2:i + 1 + ln]
-            if ty == 9:
-                flag = data[0] if data else 0
+            if ty == 9 and data and data[0] in (0, 1):
+                flag = data[0]
                 log.info("attr 9 mandatory_upgrade_flag = %d (%s)", flag,
                          "LOADER" if flag == 1 else "normal app")
-                return flag == 1
+                return flag
             i += 1 + ln
-        log.warning("attr 9 not present in target info — cannot confirm loader")
-        return False
+        log.warning("no valid attr 9 in target info")
+        return None
+
+    def looks_like_loader(self, timeout: float = 6.0) -> bool:
+        """The SDK's pass-2 gate requires a positive mandatory-upgrade flag."""
+        return self.mandatory_upgrade_flag(timeout) == 1
 
     def flash_pass2(self, ufw: bytes, on_progress=None, timeout: float = 8.0,
                     loop_timeout: float = 15.0) -> int:

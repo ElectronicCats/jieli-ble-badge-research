@@ -1129,8 +1129,8 @@ def cmd_rcsp_flash(args) -> int:
     """Native JieLi RCSP OTA over AE00 (NOT Qix/FD00). For firmwares that do RCSP
     OTA (e.g. the e_badge_707_sdk_200 "EC-BADGE" build).
 
-    --probe-only: E1+E2 only — ZERO flash write. Safe validation that the device
-    accepts the .ufw (auth ok, version/authkey/crc parsed, can_update reported).
+    --probe-only stops after the eligibility inquiry (E1/E2). The target
+    can accept an inquiry without checking the full image or available space.
     Default (no --probe-only): full transfer + reboot.
     """
     import json as _json
@@ -1164,13 +1164,17 @@ def cmd_rcsp_flash(args) -> int:
     ufw = ufw_path.read_bytes()
     print(f"update file: {ufw_path.name} ({len(ufw)} bytes)", file=sys.stderr)
 
-    # ── probe-only: single connection, ZERO flash write ─────────────────────
+    # ── probe-only: single connection, no firmware transfer ─────────────────────
     if args.probe_only:
         with QixTransport(args.mac) as t:
             if not args.no_auth:
                 AuthSession(t, step_timeout=args.timeout).do_handshake()
                 print("auth OK (6-step JieLi handshake)", file=sys.stderr)
-            r = RcspOtaUpdater(t).probe(ufw, timeout=args.timeout)
+            updater = RcspOtaUpdater(t)
+            if args.check_app and updater.mandatory_upgrade_flag(args.timeout) != 0:
+                print("Cannot confirm normal application mode. Stopping before E1.", file=sys.stderr)
+                return 3
+            r = updater.probe(ufw, timeout=args.timeout)
         desc = E2_CAN_UPDATE.get(r.can_update, "unknown")
         if args.json:
             print(_json.dumps({
@@ -1184,7 +1188,7 @@ def cmd_rcsp_flash(args) -> int:
             print(f"E1 mark block: {r.mark.hex()}")
             print(f"E2 can_update: 0x{r.can_update:02x} ({desc})")
             print(f"probe {'ACCEPTED ✓' if r.accepted else 'rejected'} "
-                  f"({r.dt_ms:.0f} ms) — zero flash write")
+                  f"({r.dt_ms:.0f} ms) — no firmware blocks sent")
         return 0 if r.accepted else 3
 
     # ── full flash: this firmware's OTA is TWO passes (single-bank + loader) ──
@@ -1206,7 +1210,11 @@ def cmd_rcsp_flash(args) -> int:
                 if not args.no_auth:
                     AuthSession(t, step_timeout=args.timeout).do_handshake()
                     print(f"[pass {attempt}] auth OK", file=sys.stderr)
-                result = RcspOtaUpdater(t).flash(ufw, on_progress=progress, timeout=args.timeout)
+                updater = RcspOtaUpdater(t)
+                if args.check_app and updater.mandatory_upgrade_flag(args.timeout) != 0:
+                    print("Cannot confirm normal application mode. Stopping before E1.", file=sys.stderr)
+                    return 3
+                result = updater.flash(ufw, on_progress=progress, timeout=args.timeout)
         except (BleConnectionError, QixTimeoutError) as e:
             print()
             if attempt == 1:
@@ -1693,8 +1701,10 @@ def build_parser() -> argparse.ArgumentParser:
                         help="native JieLi RCSP OTA over AE00 (for EC-BADGE / SDK builds, NOT Qix/FD00)")
     sp.add_argument("mac")
     sp.add_argument("ufw", help="path al update.ufw (RCSP/JieLi, no Qix wrapper)")
+    sp.add_argument("--check-app", action="store_true",
+                    help="require GetTargetInfo attr 9 to confirm normal app mode before E1 (BG02)")
     sp.add_argument("--probe-only", action="store_true",
-                    help="E1+E2 only — ZERO flash write; exit 0 if device accepts, 3 if not")
+                    help="stop after E1+E2, before sending firmware blocks (0 if accepted, 3 if refused)")
     sp.add_argument("--no-auth", action="store_true",
                     help="skip the JieLi handshake (only if firmware built with BT_CONNECTION_VERIFY=1)")
     sp.add_argument("--json", action="store_true")
