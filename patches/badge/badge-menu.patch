@@ -350,7 +350,7 @@ index 045b2e8..a118d48 100644
  }
  
 diff --git a/SDK/apps/common/device/key/adkey.c b/SDK/apps/common/device/key/adkey.c
-index 240fc6a..62dbd4e 100644
+index 240fc6a..4f9a22f 100644
 --- a/SDK/apps/common/device/key/adkey.c
 +++ b/SDK/apps/common/device/key/adkey.c
 @@ -17,6 +17,14 @@
@@ -373,7 +373,7 @@ index 240fc6a..62dbd4e 100644
  };
  
 +#if defined(CONFIG_BADGE_BOARD_BG02)
-+/* Both BG02 keys share the factory PB7 analog divider. Use the stock
++/* Both BG02 keys share the factory PB7 analog divider. Use the measured
 + * ADC thresholds with two consecutive stable samples (20 ms). */
 +volatile u16 g_bg02_ad_raw = 0xffff;
 +u8 ad_get_key_value(void)
@@ -854,7 +854,7 @@ index 61de378..a3172bc 100644
  {
      if (get_ble_work_state(cur_dev_cid) == BLE_ST_CREATE_CONN) {
 diff --git a/SDK/apps/common/third_party_profile/jieli/rcsp/ble_rcsp_server.c b/SDK/apps/common/third_party_profile/jieli/rcsp/ble_rcsp_server.c
-index 9b9bcd2..cc1a0db 100644
+index 9b9bcd2..96cef74 100644
 --- a/SDK/apps/common/third_party_profile/jieli/rcsp/ble_rcsp_server.c
 +++ b/SDK/apps/common/third_party_profile/jieli/rcsp/ble_rcsp_server.c
 @@ -104,20 +104,21 @@ static const uint8_t sm_min_key_size = 7;
@@ -1091,7 +1091,7 @@ index 9b9bcd2..cc1a0db 100644
                  bt_rcsp_set_conn_info(con_handle, NULL, true);
                  log_info_hexdump(packet + 7, 7);
                  memcpy(cur_peer_addr_info, packet + 7, 7);
-@@ -610,6 +785,29 @@ static void cbk_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
+@@ -610,6 +785,35 @@ static void cbk_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
  
          case HCI_EVENT_DISCONNECTION_COMPLETE:
              log_info("HCI_EVENT_DISCONNECTION_COMPLETE: %0x\n", packet[5]);
@@ -1108,7 +1108,13 @@ index 9b9bcd2..cc1a0db 100644
 +             * completed deployment reboots before disconnecting, so this only fires on an abort. */
 +            {
 +                extern volatile u8 g_badge_update_active;
-+                g_badge_update_active = 0;
++#if defined(CONFIG_BADGE_BOARD_BG02) && RCSP_UPDATE_EN
++                /* A completed loader deliberately disconnects before reboot. */
++                if (!get_jl_update_flag())
++#endif
++                {
++                    g_badge_update_active = 0;
++                }
 +            }
 +            /* Clear the cached HID Report CCCD: the next host may subscribe with a
 +             * different op (NOTIFY vs INDICATE). Without this, a re-pair after an iOS INDICATE session
@@ -1121,7 +1127,7 @@ index 9b9bcd2..cc1a0db 100644
              hci_con_handle_t dis_con_handle = little_endian_read_16(packet, 3);
              log_info("%s, %s, %d, dis_con_handle:%d\n", __FILE__, __FUNCTION__, __LINE__, dis_con_handle);
  #if (TCFG_BLE_ADV_DYNAMIC_SWITCH && TCFG_UI_ENABLE)
-@@ -690,6 +888,9 @@ static void cbk_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
+@@ -690,6 +894,9 @@ static void cbk_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *p
              u16 temp_con_handle = little_endian_read_16(packet, 3);
  
              log_info("HCI_EVENT_ENCRYPTION_CHANGE= %d\n", packet[2]);
@@ -1131,7 +1137,7 @@ index 9b9bcd2..cc1a0db 100644
              if (packet[2] == 0) {
                  /*ENCRYPTION is ok */
                  check_connetion_updata_deal(temp_con_handle);
-@@ -1004,6 +1205,21 @@ static int set_adv_enable(void *priv, u32 en)
+@@ -1004,6 +1211,21 @@ static int set_adv_enable(void *priv, u32 en)
      }
  
      log_info("adv_en:%d\n", en);
@@ -1153,7 +1159,7 @@ index 9b9bcd2..cc1a0db 100644
      set_ble_work_state(next_state);
      if (en) {
          advertisements_setup_init();
-@@ -1016,7 +1232,22 @@ static int set_adv_enable(void *priv, u32 en)
+@@ -1016,7 +1238,22 @@ static int set_adv_enable(void *priv, u32 en)
          bt_ble_rcsp_adv_enable();
          u8 adv_handle = app_ble_adv_handle_get(rcsp_server_ble_hdl);
          u8 *addr = app_ble_adv_addr_get(rcsp_server_ble_hdl);
@@ -1177,7 +1183,7 @@ index 9b9bcd2..cc1a0db 100644
      } else {
          app_ble_adv_enable(rcsp_server_ble_hdl, en);
          app_ble_adv_enable(rcsp_server_ble_hdl1, en);
-@@ -1182,14 +1413,27 @@ void rcsp_bt_ble_init(void)
+@@ -1182,14 +1419,27 @@ void rcsp_bt_ble_init(void)
      /* log_info_hexdump(tmp_ble_addr, 6); */
      app_ble_set_mac_addr(rcsp_server_ble_hdl, tmp_ble_addr);
      app_ble_set_mac_addr(rcsp_server_ble_hdl1, tmp_ble_addr);
@@ -1205,7 +1211,7 @@ index 9b9bcd2..cc1a0db 100644
  
  #if(RCSP_MODE && (RCSP_MODE !=  RCSP_MODE_WATCH))
      bt_ble_rcsp_adv_enable();
-@@ -1255,6 +1499,42 @@ void hangup_ans_call_handle(u8 en)
+@@ -1255,6 +1505,42 @@ void hangup_ans_call_handle(u8 en)
  
  void bt_rcsp_custom_att_write_callback(void *hdl, hci_con_handle_t connection_handle, uint16_t att_handle, uint16_t transaction_mode, uint16_t offset, uint8_t *buffer, uint16_t buffer_size)
  {
@@ -1248,7 +1254,7 @@ index 9b9bcd2..cc1a0db 100644
  #if (defined TCFG_JL_WALLPAPER_ENABLE && TCFG_JL_WALLPAPER_ENABLE)
      printf("att_handle %x\n\n\n", att_handle);
      switch (att_handle)
-@@ -1274,6 +1554,13 @@ void bt_rcsp_custom_att_write_callback(void *hdl, hci_con_handle_t connection_ha
+@@ -1274,6 +1560,13 @@ void bt_rcsp_custom_att_write_callback(void *hdl, hci_con_handle_t connection_ha
          break;
      }
  #endif
@@ -1262,7 +1268,7 @@ index 9b9bcd2..cc1a0db 100644
      if (att_handle == ATT_CHARACTERISTIC_ae02_01_CLIENT_CONFIGURATION_HANDLE) {
          check_connetion_updata_deal(connection_handle);
      }
-@@ -1283,9 +1570,59 @@ void bt_rcsp_custom_att_write_callback(void *hdl, hci_con_handle_t connection_ha
+@@ -1283,9 +1576,59 @@ void bt_rcsp_custom_att_write_callback(void *hdl, hci_con_handle_t connection_ha
  }
  uint16_t bt_rcsp_custom_att_read_callback(void *hdl, hci_con_handle_t connection_handle, uint16_t att_handle, uint16_t offset, uint8_t *buffer, uint16_t buffer_size)
  {
@@ -2348,7 +2354,7 @@ index 61fe81a..0517645 100644
  #define RCSP_MULTI_BLE_MASTER_NUMS         						2 //range(0~2)
  
 diff --git a/SDK/apps/common/third_party_profile/jieli/rcsp/server/functions/rcsp_update/rcsp_update.c b/SDK/apps/common/third_party_profile/jieli/rcsp/server/functions/rcsp_update/rcsp_update.c
-index 0324618..bdb3e45 100644
+index 0324618..cdd11ff 100644
 --- a/SDK/apps/common/third_party_profile/jieli/rcsp/server/functions/rcsp_update/rcsp_update.c
 +++ b/SDK/apps/common/third_party_profile/jieli/rcsp/server/functions/rcsp_update/rcsp_update.c
 @@ -10,6 +10,7 @@
@@ -2382,15 +2388,15 @@ index 0324618..bdb3e45 100644
              }
 +#if defined(CONFIG_BADGE_BOARD_BG02) && defined(CONFIG_BADGE_MENU)
 +            /* Only accept an OTA request while the user has opened Settings > Update. */
-+            extern u8 bg02_update_screen_open(void);
-+            if (!bg02_update_screen_open()) {
++            extern u8 bg02_update_try_begin(void);
++            if (can_update_flag == UPDATE_FLAG_OK && !bg02_update_try_begin()) {
 +                can_update_flag = UPDATE_FLAG_FW_INFO_ERR;
 +            }
 +#endif
              //todo;judge voltage
              JL_resp_inquire_device_if_can_update(OpCode, OpCode_SN, can_update_flag, ble_con_handle, spp_remote_addr);
  
-@@ -693,6 +704,7 @@ static void rcsp_loader_download_result_handle(void *priv, u8 type, u8 cmd)
+@@ -693,9 +704,14 @@ static void rcsp_loader_download_result_handle(void *priv, u8 type, u8 cmd)
              update_result_set(UPDATA_SUCC);
          }
      } else {
@@ -2398,7 +2404,14 @@ index 0324618..bdb3e45 100644
          rcsp_printf(">>>update loader err\n");
  #if 1//(RCSP_MODE == RCSP_MODE_SOUNDBOX)
          rcsp_update_fail_and_resume();
-@@ -792,6 +804,13 @@ int JL_rcsp_update_msg_deal(void *hdl, u8 event, u8 *msg)
++#endif
++#if defined(CONFIG_BADGE_BOARD_BG02) && defined(CONFIG_BADGE_MENU)
++        extern volatile u8 g_badge_update_active;
++        g_badge_update_active = 0;
+ #endif
+         /* #if OTA_TWS_SAME_TIME_ENABLE */
+         /*         if((tws_ota_control(OTA_TYPE_GET) == OTA_TWS)) { */
+@@ -792,6 +808,13 @@ int JL_rcsp_update_msg_deal(void *hdl, u8 event, u8 *msg)
  
      case MSG_JL_LOADER_DOWNLOAD_START:
          printf("---%s --- %d\n", __func__, __LINE__);
@@ -5442,7 +5455,7 @@ index 826a990..28f0935 100644
  /*1: Enable Pinyin input method*/
  /*Requires: lv_keyboard*/
 diff --git a/SDK/apps/common/ui/lvgl_v8/lvgl_main.c b/SDK/apps/common/ui/lvgl_v8/lvgl_main.c
-index 8cbf236..2760bb1 100644
+index 8cbf236..2b1521c 100644
 --- a/SDK/apps/common/ui/lvgl_v8/lvgl_main.c
 +++ b/SDK/apps/common/ui/lvgl_v8/lvgl_main.c
 @@ -7,6 +7,8 @@
@@ -5484,7 +5497,7 @@ index 8cbf236..2760bb1 100644
  
      int msg_p[2 + sizeof(struct key_event) / 4];
  
-@@ -977,8 +993,1677 @@ u8 lvgl_ui_is_suspended(void)
+@@ -977,8 +993,1698 @@ u8 lvgl_ui_is_suspended(void)
      return lvgl_suspend_flag;
  }
  
@@ -5532,7 +5545,7 @@ index 8cbf236..2760bb1 100644
 +    uint8_t down = 0;
 +    get_touch_x_y_status(&x, &y, &down);
 +    lv_label_set_text_fmt(timer->user_data,
-+        "BG02 V8  %u\nLCD %06X\nAD %u KEY %u\nLAST %u AD %u\nTP %02X S %u E %d\nINT %u READ %u\nXY %d,%d %s",
++        "BG02 INPUT  %u\nLCD %06X\nAD %u KEY %u\nLAST %u AD %u\nTP %02X S %u E %d\nINT %u READ %u\nXY %d,%d %s",
 +        (unsigned)(++heartbeat), (unsigned)g_bg02_lcd_id,
 +        g_bg02_ad_raw, g_badge_adkey_kv, last_key, last_press_adc,
 +        g_bg02_tp_id, g_bg02_tp_stage, (int)g_bg02_tp_error, (unsigned)g_bg02_tp_int_low_count,
@@ -5572,7 +5585,12 @@ index 8cbf236..2760bb1 100644
 +static lv_obj_t *g_update_scr;
 +static lv_obj_t *g_update_lbl;
 +static lv_obj_t *g_update_keytgt;      /* HW-back target on the update screen */
++#ifdef CONFIG_BADGE_BOARD_BG02
++/* RCSP reads this in its own task when processing an update inquiry. */
++static volatile u8 g_on_update_scr;
++#else
 +static u8 g_on_update_scr;             /* the update screen is showing */
++#endif
 +/* Desired state of the BLE radio (0 at boot). Managed by ble_on()/ble_off() below (they set it), and
 + * read by rcsp_ble_adv_enable_with_con_dev() (ble_rcsp_server.c) so the stack does NOT
 + * re-auto-advertise on a connect/disconnect while the menu wants BLE off. Non-static + volatile
@@ -6296,10 +6314,16 @@ index 8cbf236..2760bb1 100644
 +
 +#endif
 +#ifdef CONFIG_BADGE_BOARD_BG02
-+#define UPDATE_WAIT_TEXT "BG02 OTA 4\nwaiting for connection\nbutton 1 = back"
-+u8 bg02_update_screen_open(void)
++#define UPDATE_WAIT_TEXT "BG02 UPDATE\nwaiting for connection\nbutton 1 = back"
++/* The single-bank SDK starts the loader at accepted E2. Serialize
++ * admission with Back in the UI task. Never call LVGL from RCSP. */
++u8 bg02_update_try_begin(void)
 +{
-+    return g_on_update_scr;
++    local_irq_disable();
++    u8 ready = g_on_update_scr && !g_badge_update_active;
++    if (ready) { g_badge_update_active = 1; }
++    local_irq_enable();
++    return ready;
 +}
 +#else
 +#define UPDATE_WAIT_TEXT "UPDATE MODE\nwaiting for connection\nbutton 1 = back"
@@ -6360,14 +6384,24 @@ index 8cbf236..2760bb1 100644
 +static void update_back_cb(lv_event_t *e)
 +{
 +    (void)e;
++#ifdef CONFIG_BADGE_BOARD_BG02
++    local_irq_disable();
++    u8 busy = g_badge_update_active;
++    if (!busy) { g_on_update_scr = 0; }
++    local_irq_enable();
++    if (busy) { return; }
++#else
 +    if (g_badge_update_active) { return; }   /* locked while an update is in progress */
++#endif
 +    printf("update: exit (BLE off)\n");
++#ifndef CONFIG_BADGE_BOARD_BG02
 +    /* Restore SM bonding for normal mode (HID/mouse); the update screen ran without it. */
 +    {
 +        extern void sm_set_authentication_requirements(u8 auth_req);
 +        sm_set_authentication_requirements(0x01 | 0x04 /* SM_AUTHREQ_BONDING | MITM_PROTECTION */);
 +    }
 +    g_on_update_scr = 0;
++#endif
 +    g_ble_want_on = 0;
 +    ble_off();
 +    lv_scr_load(g_settings_scr);
@@ -7074,7 +7108,7 @@ index 8cbf236..2760bb1 100644
 +    lv_obj_add_flag(lv_obj_get_child(g_lock_scr, 0), LV_OBJ_FLAG_HIDDEN);
 +    lv_obj_set_style_bg_color(g_lock_scr, lv_color_hex(0x102860), 0);
 +    lv_obj_t *debug = lv_label_create(g_lock_scr);
-+    lv_label_set_text(debug, "BG02 V8\nSTARTING INPUT TEST");
++    lv_label_set_text(debug, "BG02\nSTARTING INPUT TEST");
 +    lv_obj_set_style_text_color(debug, lv_color_white(), 0);
 +    lv_obj_set_style_bg_color(debug, lv_color_black(), 0);
 +    lv_obj_set_style_bg_opa(debug, LV_OPA_COVER, 0);
@@ -7137,7 +7171,7 @@ index 8cbf236..2760bb1 100644
 +     * lock image; a swipe opens the menu; the menu's "Lock" button returns here. */
 +    badge_menu_build();
 +#if defined(CONFIG_BADGE_BOARD_DG01) || defined(CONFIG_BADGE_BOARD_BG02)
-+    /* DG01: boot with the DISPLAY ON, not suspended.
++    /* DG01 and BG02 boot with the display on. DG01 rationale follows.
 +     *
 +     * This board has a single button (PB7) and its wake path has never been exercised on
 +     * hardware. Booting suspended — as the E87 does — would mean that if that one button
@@ -7162,7 +7196,7 @@ index 8cbf236..2760bb1 100644
  #if LV_USE_MONKEY != 0
      /*Create pointer monkey test*/
      lv_monkey_config_t monkey_pointer_config;
-@@ -1025,7 +2710,9 @@ static void lvgl_main_task(void *priv)
+@@ -1025,7 +2731,9 @@ static void lvgl_main_task(void *priv)
      lv_port_fs_init();
      lv_port_disp_init(priv);
      lv_port_indev_init();
@@ -7173,7 +7207,7 @@ index 8cbf236..2760bb1 100644
      lv_ui_src_pack_mode_init();
  
  #if LV_USE_GPU_COMPRESS
-@@ -1047,12 +2734,288 @@ static void lvgl_main_task(void *priv)
+@@ -1047,12 +2755,297 @@ static void lvgl_main_task(void *priv)
  
  
      //刷新第一帧不需要事件触发
@@ -7300,8 +7334,17 @@ index 8cbf236..2760bb1 100644
 +                        else if (ev == 1) { lv_scr_load(g_menu_scr); kp_set_menu(); }
 +#endif
 +                        else if (ev == 3) { badge_lock_enter(); }
-+                    } else if (ev == 3) {
-+                        badge_lock_show();
++                    } else if (ev == 3 && !g_badge_update_active) {
++                        /* Run the same teardown as Back before changing screens.
++                         * An E2 racing Back can still claim the update session. */
++                        if (g_on_update_scr) { update_back_cb(NULL); }
++                        if (!g_on_update_scr && !g_badge_update_active) {
++                            if (lv_scr_act() == g_mouse_scr) { mouse_back_cb(NULL); }
++                            if (lv_scr_act() == g_scanner_detail_scr) { scanner_detail_back_cb(NULL); }
++                            if (lv_scr_act() == g_scanner_scr) { scanner_back_cb(NULL); }
++                            bg02_disarm_power();
++                            badge_lock_show();
++                        }
 +                    }
 +                }
 +            }
@@ -16860,7 +16903,7 @@ index 5792ccd..e61b839 100644
  
  #else
 diff --git a/SDK/apps/watch/board/br35/board_ac707n_demo/board_ac707n_demo.c b/SDK/apps/watch/board/br35/board_ac707n_demo/board_ac707n_demo.c
-index e006cb3..034604a 100644
+index e006cb3..0f9f8f4 100644
 --- a/SDK/apps/watch/board/br35/board_ac707n_demo/board_ac707n_demo.c
 +++ b/SDK/apps/watch/board/br35/board_ac707n_demo/board_ac707n_demo.c
 @@ -210,7 +210,7 @@ struct linein_dev_data linein_data = {
@@ -16900,7 +16943,7 @@ index e006cb3..034604a 100644
  #if TCFG_APP_RTC_EN
      rtc_dev_init(&rtc_dev_config);
  #endif
-@@ -683,6 +696,686 @@ void board_gpio_config_soft_poweroff(u32 *gpio_config)
+@@ -683,6 +696,692 @@ void board_gpio_config_soft_poweroff(u32 *gpio_config)
  }
  
  
@@ -17194,8 +17237,10 @@ index e006cb3..034604a 100644
 +volatile u8 g_bg02_tp_id;
 +volatile u8 g_bg02_tp_stage;
 +volatile s32 g_bg02_tp_error;
++#ifdef CONFIG_BADGE_BG02_INPUT_DEBUG
 +volatile u32 g_bg02_tp_int_low_count;
 +volatile u32 g_bg02_tp_read_count;
++#endif
 +static u8 bg02_iic_ready;
 +
 +static void bg02_tp_probe_id(void)
@@ -17246,14 +17291,18 @@ index e006cb3..034604a 100644
 +{
 +    u8 reg = 0;
 +    u8 d[7] = {0};
++#ifdef CONFIG_BADGE_BG02_INPUT_DEBUG
 +    if (!gpio_read(IO_PORTB_08)) {
 +        g_bg02_tp_int_low_count++;
 +    }
++#endif
 +    g_bg02_tp_error = system_iic_read_nbytes(0, CST_ADDR_7BIT, &reg, 1, d, sizeof(d));
 +    if (g_bg02_tp_error < 0) {
 +        return 0;
 +    }
++#ifdef CONFIG_BADGE_BG02_INPUT_DEBUG
 +    g_bg02_tp_read_count++;
++#endif
 +    if (g_bg02_tp_id == 0) {
 +        bg02_tp_probe_id();
 +    }
@@ -17502,10 +17551,10 @@ index e006cb3..034604a 100644
 +    (void)priv;
 +#ifndef CONFIG_BADGE_BOARD_BG02
 +    g_axs_ready = (badge_tp_init() == 0);
-+#endif
 +    if (!g_axs_ready) {
 +        printf("touch: init failed\n");
 +    }
++#endif
 +    while (1) {
 +        if (g_tp_reinit_req && g_axs_want) {
 +            /* Wake path: suspend cut the shared LCD/TP rail, so the controller lost all its
@@ -17588,7 +17637,7 @@ index e006cb3..034604a 100644
  
  
 diff --git a/SDK/apps/watch/board/br35/board_ac707n_demo/board_ac707n_demo_cfg.h b/SDK/apps/watch/board/br35/board_ac707n_demo/board_ac707n_demo_cfg.h
-index 1757096..f290a08 100644
+index 1757096..12ddfd5 100644
 --- a/SDK/apps/watch/board/br35/board_ac707n_demo/board_ac707n_demo_cfg.h
 +++ b/SDK/apps/watch/board/br35/board_ac707n_demo/board_ac707n_demo_cfg.h
 @@ -21,7 +21,11 @@
@@ -17611,8 +17660,8 @@ index 1757096..f290a08 100644
 -#if (!TCFG_UI_ENABLE)//不开UI时，不使用文件系统
 +#if defined(CONFIG_BADGE_BOARD_BG02)
 +/* The V35922 RESFS volume ends below 0x1A4000. Use the first 64 KiB
-+ * of its factory-erased tail for FDB and preserve the remaining space
-+ * until the update loader's staging allocation has been measured. */
++ * of its factory-erased tail for FDB. The RCSP loader has a separate
++ * window at [0x1DD000, 0x1FB000). */
 +#define TCFG_VIRFAT_FLASH_ENABLE              DISABLE
 +#define TCFG_VIRFAT_INSERT_FLASH_ENABLE       DISABLE
 +#define TCFG_VIRFAT_EXT_FLASH_ENABLE          DISABLE
