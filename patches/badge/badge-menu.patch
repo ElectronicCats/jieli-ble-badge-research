@@ -264,7 +264,7 @@ index f737124..454f10e 100644
 +**AC707N/BR35 watch SDK**, which remains JieLi's property and ©; the custom badge work lives under
 +`SDK/apps/` and `SDK/cpu/br35/`.
 diff --git a/SDK/Makefile b/SDK/Makefile
-index 611f17b..f318369 100644
+index 611f17b..15835e2 100644
 --- a/SDK/Makefile
 +++ b/SDK/Makefile
 @@ -53,6 +53,9 @@ export PATH:=$(TOOL_DIR):$(PATH)
@@ -277,7 +277,7 @@ index 611f17b..f318369 100644
  endif
  
  export CC  := $(TOOL_DIR)/$(CC)
-@@ -167,6 +170,38 @@ export DEFINES := \
+@@ -167,6 +170,43 @@ export DEFINES := \
  
  export DEFINES += $(EXT_CFLAGS) # 额外的一些定义
  
@@ -309,14 +309,19 @@ index 611f17b..f318369 100644
 +export DEFINES += -DCONFIG_BADGE_BOARD_E87
 +else ifeq ($(BOARD),dg01)
 +export DEFINES += -DCONFIG_BADGE_BOARD_DG01
++else ifeq ($(BOARD),bg02)
++export DEFINES += -DCONFIG_BADGE_BOARD_BG02
++ifeq ($(BG02_INPUT_DEBUG),1)
++export DEFINES += -DCONFIG_BADGE_BG02_INPUT_DEBUG
++endif
 +else
-+$(error unknown BOARD '$(BOARD)' -- use BOARD=e87 or BOARD=dg01)
++$(error unknown BOARD '$(BOARD)' -- use BOARD=e87, BOARD=dg01 or BOARD=bg02)
 +endif
 +
  # 头文件搜索路径
  export INCLUDES := \
  	@build/include_dir.txt \
-@@ -193,8 +228,12 @@ export LINK_AT ?= 1
+@@ -193,8 +233,12 @@ export LINK_AT ?= 1
  # see: https://www.gnu.org/software/make/manual/html_node/Suffix-Rules.html
  .SUFFIXES:
  
@@ -345,7 +350,7 @@ index 045b2e8..a118d48 100644
  }
  
 diff --git a/SDK/apps/common/device/key/adkey.c b/SDK/apps/common/device/key/adkey.c
-index 240fc6a..6e856fe 100644
+index 240fc6a..62dbd4e 100644
 --- a/SDK/apps/common/device/key/adkey.c
 +++ b/SDK/apps/common/device/key/adkey.c
 @@ -17,6 +17,14 @@
@@ -363,11 +368,49 @@ index 240fc6a..6e856fe 100644
  static const struct adkey_platform_data *__this = NULL;
  
  //按键驱动扫描参数列表
-@@ -30,6 +38,43 @@ struct key_driver_para adkey_scan_param = {
+@@ -30,6 +38,81 @@ struct key_driver_para adkey_scan_param = {
      .scan_time 	  	  = 10,				//按键扫描频率, 单位: ms
  };
  
-+#if (defined TCFG_LCD_SPI_BADGE2_ENABLE && TCFG_LCD_SPI_BADGE2_ENABLE)
++#if defined(CONFIG_BADGE_BOARD_BG02)
++/* Both BG02 keys share the factory PB7 analog divider. Use the stock
++ * ADC thresholds with two consecutive stable samples (20 ms). */
++volatile u16 g_bg02_ad_raw = 0xffff;
++u8 ad_get_key_value(void)
++{
++    static u8 candidate = NO_KEY;
++    static u8 stable = NO_KEY;
++    static u8 samples = 0;
++    if (!__this->enable) {
++        return NO_KEY;
++    }
++    u16 raw = adc_get_value(__this->ad_channel);
++    g_bg02_ad_raw = raw;
++    u8 value = NO_KEY;
++    for (u8 i = 0; i < CONFIG_ADKEY_MAX_NUM; i++) {
++        if (__this->ad_value[i] < 0xfff && raw <= __this->ad_value[i]) {
++            value = __this->key_value[i];
++            break;
++        }
++    }
++    if (candidate != value) {
++        candidate = value;
++        samples = 1;
++    } else if (samples < 2) {
++        samples++;
++    }
++    if (samples >= 2) {
++        stable = candidate;
++    }
++#ifdef CONFIG_BADGE_MENU
++    extern volatile u8 g_badge_adkey_kv;
++    g_badge_adkey_kv = stable;
++    return NO_KEY;
++#else
++    return stable;
++#endif
++}
++#elif defined(CONFIG_BADGE_BOARD_DG01)
 +/* badge2: ONE button on PB7, wired straight to the pin -- no resistor divider, so there is
 + * no level to discriminate. The button is simply down or up.
 + *
@@ -407,7 +450,7 @@ index 240fc6a..6e856fe 100644
  u8 ad_get_key_value(void)
  {
      u8 i;
-@@ -39,15 +84,110 @@ u8 ad_get_key_value(void)
+@@ -39,15 +122,110 @@ u8 ad_get_key_value(void)
          return NO_KEY;
      }
  
@@ -478,8 +521,8 @@ index 240fc6a..6e856fe 100644
 +            press_min   = 0xffff;
 +            cand_min    = 0xffff;
 +            press_cnt   = 0;
-         }
-     }
++        }
++    }
 +
 +    if (press_min != 0xffff) {
 +        for (i = 0; i < CONFIG_ADKEY_MAX_NUM; i++) {
@@ -487,8 +530,8 @@ index 240fc6a..6e856fe 100644
 +                kv = __this->key_value[i];
 +                break;
 +            }
-+        }
-+    }
+         }
+     }
 +
 +    /* badge: hand the buttons to whoever owns the UI. */
 +#ifdef CONFIG_BADGE_MENU
@@ -1281,10 +1324,10 @@ index 9b9bcd2..cc1a0db 100644
  
 diff --git a/SDK/apps/common/third_party_profile/jieli/rcsp/qix_ota_server.c b/SDK/apps/common/third_party_profile/jieli/rcsp/qix_ota_server.c
 new file mode 100644
-index 0000000..7f0e662
+index 0000000..bd9e19c
 --- /dev/null
 +++ b/SDK/apps/common/third_party_profile/jieli/rcsp/qix_ota_server.c
-@@ -0,0 +1,590 @@
+@@ -0,0 +1,594 @@
 +/*
 + * Qix OTA server over BLE (GATT service C2E6FD00) for the e_badge watch firmware.
 + *
@@ -1347,7 +1390,11 @@ index 0000000..7f0e662
 + * single-bank geometry, so the resident uboot writes the code partition on next boot. */
 +#if (QIX_OTA_APPLY && defined(CONFIG_BADGE_MENU) && TCFG_COMPELTE_UFW_LC_EN && !CONFIG_DOUBLE_BANK_ENABLE)
 +#define QIX_OTA_STAGE_SINGLE_BANK  1
-+#if (defined TCFG_LCD_SPI_BADGE2_ENABLE && TCFG_LCD_SPI_BADGE2_ENABLE)
++#if defined(CONFIG_BADGE_BOARD_BG02)
++/* No full-image staging window has been validated on this 2 MiB board. */
++#define QIX_STAGE_BASE    0u
++#define QIX_STAGE_END     0u
++#elif (defined TCFG_LCD_SPI_BADGE2_ENABLE && TCFG_LCD_SPI_BADGE2_ENABLE)
 +/* badge 2 (DG01): the only unclaimed span is 0x358000..0x3DD000 -- between the end of
 + * our FDB and the OTA loader's staging area. See qix_raw_flash.c for the full map and
 + * why badge 1's [0x17E000,0x3BE000) is NOT free here (it covers the OEM's resfs volume).
@@ -1640,7 +1687,7 @@ index 0000000..7f0e662
 +
 +#if QIX_OTA_STAGE_SINGLE_BANK
 +        /* Erase the raw staging span, then stream the chunks into it (0xC2). */
-+        if (!qix_ota_total || QIX_STAGE_BASE + qix_ota_total > QIX_STAGE_END) {
++        if (!qix_ota_total || qix_ota_total > QIX_STAGE_END - QIX_STAGE_BASE) {
 +            qix_log("REQ_UPDATE: %u bytes won't fit staging [0x%x,0x%x) — reject",
 +                    qix_ota_total, QIX_STAGE_BASE, QIX_STAGE_END);
 +            qix_ota_active = 0;
@@ -1896,10 +1943,10 @@ index 0000000..80dff66
 +#endif /* QIX_OTA_SERVER_H */
 diff --git a/SDK/apps/common/third_party_profile/jieli/rcsp/qix_raw_flash.c b/SDK/apps/common/third_party_profile/jieli/rcsp/qix_raw_flash.c
 new file mode 100644
-index 0000000..750f1ca
+index 0000000..53733e1
 --- /dev/null
 +++ b/SDK/apps/common/third_party_profile/jieli/rcsp/qix_raw_flash.c
-@@ -0,0 +1,369 @@
+@@ -0,0 +1,387 @@
 +/*
 + * Qix raw-flash service — part of the badge menu firmware (-DCONFIG_BADGE_MENU).
 + * Adds direct erase/write/read access to ANY flash partition on top of the existing
@@ -1951,13 +1998,17 @@ index 0000000..750f1ca
 +#define QIX_CMD_RAW_APPLY         0xD4   /* [addr LE32][len LE32]: apply a staged code .ufw */
 +#define QIX_CMD_RAW_RET_APPLY     0xDC   /* [st]: 0 ok (device verifies + resets to uboot) */
 +
-+#define RAW_FLASH_END             0x400000
++#define RAW_FLASH_END             CONFIG_FLASH_SIZE
 +/* The writable window is [RAW_CODE_PROTECT_END, RAW_CONFIG_PROTECT_START). Below it is
 + * the running code and anything the firmware needs; above it is the per-device config --
 + * VM, BTIF (CFG_BT_MAC_ADDR) and EXIF. Erasing BTIF makes the badge boot with no MAC and
 + * generate a NEW random one (user_cfg.c:327), silently changing the device address.
 + * Reads are unrestricted; only erase/write are bounded. */
-+#if (defined TCFG_LCD_SPI_BADGE2_ENABLE && TCFG_LCD_SPI_BADGE2_ENABLE)
++#ifdef CONFIG_BADGE_BOARD_BG02
++/* Preserve factory flash until a writable range is validated. */
++#define RAW_CODE_PROTECT_END      0
++#define RAW_CONFIG_PROTECT_START  0
++#elif (defined TCFG_LCD_SPI_BADGE2_ENABLE && TCFG_LCD_SPI_BADGE2_ENABLE)
 +/* badge 2 (DG01) 4 MB map, read off a factory dump -- NOTHING like badge 1's:
 + *   CODE 0..0x0F7000 | VM 0x0F7000 | MODE 0x126000 | RESFS 0x1F7000..0x3FB000
 + * and inside RESFS the OEM's live `resfs` resource volume runs to 0x32F000, with our
@@ -2174,6 +2225,19 @@ index 0000000..750f1ca
 + * Qix OTA dispatch. Called from qix_handle_frame() under CONFIG_BADGE_MENU. */
 +int qix_raw_flash_handle(u8 cmd, const u8 *p, u16 plen)
 +{
++#ifdef CONFIG_BADGE_BOARD_BG02
++    if (cmd == QIX_CMD_RAW_ERASE || cmd == QIX_CMD_RAW_WRITE) {
++        u8 response[5] = {2, 0, 0, 0, 0};
++        raw_send(cmd == QIX_CMD_RAW_ERASE ? QIX_CMD_RAW_RET_ERASE : QIX_CMD_RAW_RET_WRITE,
++                 response, sizeof(response));
++        return 1;
++    }
++    if (cmd == QIX_CMD_RAW_APPLY) {
++        u8 status = 2;
++        raw_send(QIX_CMD_RAW_RET_APPLY, &status, 1);
++        return 1;
++    }
++#endif
 +    /* A raw-flash command means an update is being uploaded: tell the badge menu to turn
 +     * the Update screen green and block Back (it must not leave mid-upload — that would cut
 +     * the BLE link). Cleared by the reboot at the end of the deploy. */
@@ -2205,7 +2269,8 @@ index 0000000..750f1ca
 +        const u8 *data = p + 4;
 +        u16 dlen = plen - 4;
 +        u8 st = 0;
-+        if (addr < RAW_CODE_PROTECT_END || addr + dlen > RAW_CONFIG_PROTECT_START) {
++        if (addr < RAW_CODE_PROTECT_END || addr >= RAW_CONFIG_PROTECT_START ||
++            dlen > RAW_CONFIG_PROTECT_START - addr) {
 +            st = 2;                                  /* protected / out of range */
 +        } else if (tzflash_write(data, dlen, addr) < 0) {
 +            st = 1;                                  /* flash write error */
@@ -2232,7 +2297,7 @@ index 0000000..750f1ca
 +        }
 +        u8 rb[1 + 16];
 +        rb[0] = 0;
-+        if (addr + rlen > RAW_FLASH_END || tzflash_read(&rb[1], rlen, addr) < 0) {
++        if (addr >= RAW_FLASH_END || rlen > RAW_FLASH_END - addr || tzflash_read(&rb[1], rlen, addr) < 0) {
 +            rb[0] = 1;
 +            rlen = 0;
 +        }
@@ -2283,7 +2348,7 @@ index 61fe81a..0517645 100644
  #define RCSP_MULTI_BLE_MASTER_NUMS         						2 //range(0~2)
  
 diff --git a/SDK/apps/common/third_party_profile/jieli/rcsp/server/functions/rcsp_update/rcsp_update.c b/SDK/apps/common/third_party_profile/jieli/rcsp/server/functions/rcsp_update/rcsp_update.c
-index 0324618..5152e60 100644
+index 0324618..bdb3e45 100644
 --- a/SDK/apps/common/third_party_profile/jieli/rcsp/server/functions/rcsp_update/rcsp_update.c
 +++ b/SDK/apps/common/third_party_profile/jieli/rcsp/server/functions/rcsp_update/rcsp_update.c
 @@ -10,6 +10,7 @@
@@ -2311,7 +2376,21 @@ index 0324618..5152e60 100644
  #if CONFIG_UPDATE_JUMP_TO_MASK
      void latch_reset();
      latch_reset();
-@@ -693,6 +697,7 @@ static void rcsp_loader_download_result_handle(void *priv, u8 type, u8 cmd)
+@@ -390,6 +394,13 @@ int JL_rcsp_update_cmd_resp(void *priv, u8 OpCode, u8 OpCode_SN, u8 *data, u16 l
+             if ((0 == get_charge_online_flag()) && rcsp_hd->low_battery_level && (get_self_battery_level() <= (rcsp_hd->low_battery_level % 10))) { // 防止设置low_battery_level大于10
+                 can_update_flag = UPDATE_FLAG_LOW_POWER;
+             }
++#if defined(CONFIG_BADGE_BOARD_BG02) && defined(CONFIG_BADGE_MENU)
++            /* Only accept an OTA request while the user has opened Settings > Update. */
++            extern u8 bg02_update_screen_open(void);
++            if (!bg02_update_screen_open()) {
++                can_update_flag = UPDATE_FLAG_FW_INFO_ERR;
++            }
++#endif
+             //todo;judge voltage
+             JL_resp_inquire_device_if_can_update(OpCode, OpCode_SN, can_update_flag, ble_con_handle, spp_remote_addr);
+ 
+@@ -693,6 +704,7 @@ static void rcsp_loader_download_result_handle(void *priv, u8 type, u8 cmd)
              update_result_set(UPDATA_SUCC);
          }
      } else {
@@ -2319,7 +2398,7 @@ index 0324618..5152e60 100644
          rcsp_printf(">>>update loader err\n");
  #if 1//(RCSP_MODE == RCSP_MODE_SOUNDBOX)
          rcsp_update_fail_and_resume();
-@@ -792,6 +797,13 @@ int JL_rcsp_update_msg_deal(void *hdl, u8 event, u8 *msg)
+@@ -792,6 +804,13 @@ int JL_rcsp_update_msg_deal(void *hdl, u8 event, u8 *msg)
  
      case MSG_JL_LOADER_DOWNLOAD_START:
          printf("---%s --- %d\n", __func__, __LINE__);
@@ -5363,7 +5442,7 @@ index 826a990..28f0935 100644
  /*1: Enable Pinyin input method*/
  /*Requires: lv_keyboard*/
 diff --git a/SDK/apps/common/ui/lvgl_v8/lvgl_main.c b/SDK/apps/common/ui/lvgl_v8/lvgl_main.c
-index 8cbf236..fa055ea 100644
+index 8cbf236..2760bb1 100644
 --- a/SDK/apps/common/ui/lvgl_v8/lvgl_main.c
 +++ b/SDK/apps/common/ui/lvgl_v8/lvgl_main.c
 @@ -7,6 +7,8 @@
@@ -5375,15 +5454,22 @@ index 8cbf236..fa055ea 100644
  #include "demos/benchmark/lv_demo_benchmark.h"
  #include "demos/widgets/lv_demo_widgets.h"
  #include "lv_port_disp.h"
-@@ -19,6 +21,7 @@
+@@ -19,6 +21,14 @@
  #include "time.h"
  #include "ui_key_remap.h"
  #include "lcd/lcd_lvgl_api.h"
++#ifdef CONFIG_BADGE_MENU
++#include "ui/lcd/lcd_conf.h"
++#ifdef CONFIG_BADGE_BOARD_BG02
++#include "vm.h"
++#include "asm/power_interface.h"
++#endif
++#endif
 +#include "lock_wallpaper.h"             /* embedded 144x144 RGB565 lock-screen wallpaper */
  
  #define LVGL_TASK_NAME 	"ui"
  
-@@ -97,7 +100,13 @@ static void lvgl_key_drop_key_handle_timeout_cb(void *p)
+@@ -97,7 +107,13 @@ static void lvgl_key_drop_key_handle_timeout_cb(void *p)
  
  static int lvgl_key_event_handler(struct key_event *key)
  {
@@ -5398,7 +5484,7 @@ index 8cbf236..fa055ea 100644
  
      int msg_p[2 + sizeof(struct key_event) / 4];
  
-@@ -977,8 +986,1495 @@ u8 lvgl_ui_is_suspended(void)
+@@ -977,8 +993,1677 @@ u8 lvgl_ui_is_suspended(void)
      return lvgl_suspend_flag;
  }
  
@@ -5416,6 +5502,43 @@ index 8cbf236..fa055ea 100644
 + * The badge boots SUSPENDED: display + touch off, only the hardware key is watched.
 + * A key wakes it to a full-screen lock image; a swipe there opens the menu; the
 + * menu's "Lock" button returns to the suspended state. */
++#ifdef CONFIG_BADGE_BG02_INPUT_DEBUG
++/* Optional hardware bring-up readout on the lock screen. */
++static void bg02_input_debug_timer(lv_timer_t *timer)
++{
++    extern volatile u16 g_bg02_ad_raw;
++    extern volatile u8 g_badge_adkey_kv;
++    extern volatile u8 g_bg02_tp_id;
++    extern volatile u32 g_bg02_lcd_id;
++    static u32 heartbeat;
++    if (lv_scr_act() != lv_obj_get_screen(timer->user_data)) {
++        return;
++    }
++    extern void badge_touch_set_enable(u8 en);
++    if (heartbeat == 5) {
++        badge_touch_set_enable(1);
++    }
++    static u16 last_press_adc;
++    static u8 last_key = 0xff;
++    if (g_badge_adkey_kv != 0xff) {
++        last_key = g_badge_adkey_kv;
++        last_press_adc = g_bg02_ad_raw;
++    }
++    extern volatile u8 g_bg02_tp_stage;
++    extern volatile u32 g_bg02_tp_int_low_count, g_bg02_tp_read_count;
++    extern volatile s32 g_bg02_tp_error;
++    extern void get_touch_x_y_status(int32_t *, int32_t *, uint8_t *);
++    int32_t x = 0, y = 0;
++    uint8_t down = 0;
++    get_touch_x_y_status(&x, &y, &down);
++    lv_label_set_text_fmt(timer->user_data,
++        "BG02 V8  %u\nLCD %06X\nAD %u KEY %u\nLAST %u AD %u\nTP %02X S %u E %d\nINT %u READ %u\nXY %d,%d %s",
++        (unsigned)(++heartbeat), (unsigned)g_bg02_lcd_id,
++        g_bg02_ad_raw, g_badge_adkey_kv, last_key, last_press_adc,
++        g_bg02_tp_id, g_bg02_tp_stage, (int)g_bg02_tp_error, (unsigned)g_bg02_tp_int_low_count,
++        (unsigned)g_bg02_tp_read_count, (int)x, (int)y, down ? "DOWN" : "UP");
++}
++#endif
 +static lv_obj_t *g_lock_scr;           /* lock/screensaver screen (placeholder for now, image later) */
 +static volatile u8 g_badge_locked;     /* 1 = suspended (display+touch off; key wakes) */
 +static lv_obj_t *g_detail_scr;
@@ -5430,7 +5553,14 @@ index 8cbf236..fa055ea 100644
 +
 +/* ---- Settings + Update (the radio is BLE-only in Phase 1) ------------ */
 +static lv_obj_t *g_settings_scr;
++#ifdef CONFIG_BADGE_BOARD_BG02
++static lv_obj_t *g_settings_btns[4];
++static lv_obj_t *g_power_label;
++static u32 g_power_arm_ms;
++static u8 g_power_armed, g_power_requested;
++#else
 +static lv_obj_t *g_settings_btns[3];   /* "Update", "Brightness", "< Back" */
++#endif
 +
 +/* Backlight dimmer: 6 steps. The panel is driven by MCPWM
 + * (TCFG_BACKLIGHT_PWM_MODE 2), so lcd_drv_backlight_ctrl() takes a real percentage.
@@ -5528,6 +5658,7 @@ index 8cbf236..fa055ea 100644
 +#else
 +#define BADGE_BLE_MIN_MV         3770
 +#endif
++#define BADGE_PX(n) ((n) * LCD_WIDTH / 360)
 +#define BADGE_CHARGE_PEEK_MS     5000   /* how long a key keeps the charge % visible */
 +#define BADGE_WARN_TIMEOUT_MS    3000   /* auto-dismiss the low-battery warning */
 +/* One-button press tiers; the first two are also in lv_port_indev.c (keypad_read). */
@@ -5618,7 +5749,12 @@ index 8cbf236..fa055ea 100644
 +{
 +    if (!g_kp_group) { return; }
 +    lv_group_remove_all_objs(g_kp_group); g_kp_single = 0;
-+#ifdef CONFIG_BADGE_BOARD_DG01
++#if defined(CONFIG_BADGE_BOARD_BG02)
++    for (int i = 0; i < 4; i++) {
++        if (g_menu_btns[i]) { lv_group_add_obj(g_kp_group, g_menu_btns[i]); }
++    }
++    if (g_menu_btns[0]) { lv_group_focus_obj(g_menu_btns[0]); }
++#elif defined(CONFIG_BADGE_BOARD_DG01)
 +    /* One button, so the menu MUST be keypad-navigable: touch is the only other way in and
 +     * it cannot be relied on (dead on this unit as of 2026-09-17). keypad_read turns a short
 +     * press into NEXT and a long one into ENTER; the main loop keeps the >=2 s press for
@@ -5638,6 +5774,9 @@ index 8cbf236..fa055ea 100644
 +    lv_group_remove_all_objs(g_kp_group); g_kp_single = 0;
 +    lv_group_add_obj(g_kp_group, g_settings_btns[0]);
 +    lv_group_add_obj(g_kp_group, g_settings_btns[1]);
++#ifdef CONFIG_BADGE_BOARD_BG02
++    lv_group_add_obj(g_kp_group, g_settings_btns[3]);  /* Power off */
++#endif
 +    lv_group_add_obj(g_kp_group, g_settings_btns[2]);
 +    lv_group_focus_obj(g_settings_btns[0]);
 +}
@@ -5845,6 +5984,7 @@ index 8cbf236..fa055ea 100644
 +    u32 rsv;
 +} lock_img_hdr_t;   /* 16 bytes, immediately followed by the RGB565 pixels */
 +
++#ifndef CONFIG_BADGE_BOARD_BG02
 +static u8 g_lock_img_buf[LOCK_IMG_MAX_W * LOCK_IMG_MAX_H * 2] __attribute__((aligned(4)));
 +
 +/* Returns the wallpaper to show on the lock screen: the BLE-pushed slot image if the slot has a
@@ -5871,6 +6011,12 @@ index 8cbf236..fa055ea 100644
 +    printf("lock img: no valid slot image, using embedded default\n");
 +    return &lock_wallpaper;
 +}
++#else
++static const lv_img_dsc_t *lock_img_resolve(void)
++{
++    return &lock_wallpaper;
++}
++#endif
 +
 +/* ---- Lock / screensaver: display + touch OFF, CPU running; a hardware key wakes ----
 + * Boot enters this state; the menu's "Lock" button returns to it. While locked the main
@@ -6062,7 +6208,74 @@ index 8cbf236..fa055ea 100644
 +           g_bright_idx + 1, BADGE_BRIGHT_STEPS, g_bright_pct[g_bright_idx]);
 +}
 +
-+/* No power-off control, on purpose.
++#ifdef CONFIG_BADGE_BOARD_BG02
++/* Shutdown is separate from display sleep and the PB7 hardware reset.
++ * Require two deliberate activations, including for keypad navigation. */
++#define BG02_CONFIRM_MS 4000
++static void bg02_disarm_power(void)
++{
++    if (g_power_armed) {
++        g_power_armed = 0;
++        lv_label_set_text(g_power_label, "Power off");
++    }
++}
++
++static void bg02_power_cb(lv_event_t *e)
++{
++    if (lv_event_get_code(e) == LV_EVENT_DEFOCUSED) {
++        bg02_disarm_power();
++        return;
++    }
++    u32 now = timer_get_ms();
++    if (!g_power_armed || (u32)(now - g_power_arm_ms) >= BG02_CONFIRM_MS) {
++        g_power_arm_ms = now;
++        g_power_armed = 1;
++        lv_label_set_text(g_power_label, "Confirm off");
++    } else if ((u32)(now - g_power_arm_ms) >= 300) {
++        g_power_requested = 1;
++    }
++}
++
++/* Called by the UI task after LVGL has returned from the input event. */
++static void bg02_power_tick(void)
++{
++    extern u8 get_charge_online_flag(void);
++    extern volatile u8 g_badge_adkey_kv;
++    extern void dac_power_off(void);
++    if (!g_power_armed || lv_scr_act() != g_settings_scr || g_charge_active ||
++        g_on_update_scr || g_badge_update_active || get_charge_online_flag() ||
++        (u32)(timer_get_ms() - g_power_arm_ms) >= BG02_CONFIRM_MS) {
++        g_power_requested = 0;
++        bg02_disarm_power();
++        return;
++    }
++    if (!g_power_requested || g_badge_adkey_kv != NO_KEY) { return; }
++    g_power_requested = 0;
++    bg02_disarm_power();
++    ble_off();
++    if (get_charge_online_flag() || g_badge_adkey_kv != NO_KEY) { return; }
++    if (get_vm_ram_storage_enable() || get_vm_ram_storage_in_irq_enable()) {
++        /* An empty queue is normal when no setting has changed. Keep
++         * buffering enabled in case the shutdown must be cancelled. */
++        VM_ERR result = vm_flush2flash(0);
++        if (result != VM_ERR_NONE && result != VM_RAM_FLUSH_NONE) {
++            char msg[40];
++            snprintf(msg, sizeof(msg), "Settings save failed\nVM %d", (int)result);
++            badge_warn_show(msg);
++            return;
++        }
++    }
++    if (get_charge_online_flag() || g_badge_adkey_kv != NO_KEY) { return; }
++    badge_lock_enter();
++    dac_power_off();
++    /* key_wakeup_init already registered the same falling edge as V35922. */
++    p33_io_wakeup_enable(IO_PORTB_07, 1);
++    power_set_soft_poweroff();
++    /* If the SDK declines shutdown, restore the panel. */
++    badge_lock_wake();
++}
++#else
++/* No power-off control on E87/DG01.
 + *
 + * A "Power off" button was tried here and removed: power_set_soft_poweroff() does stop the
 + * badge (the screen freezes mid-animation as the display peripheral dies), but nothing
@@ -6081,6 +6294,17 @@ index 8cbf236..fa055ea 100644
 + * app_var.goto_poweroff_flag — which a low battery sets on its own via
 + * POWER_EVENT_POWER_LOW, permanently blocking every later power-off request. */
 +
++#endif
++#ifdef CONFIG_BADGE_BOARD_BG02
++#define UPDATE_WAIT_TEXT "BG02 OTA 4\nwaiting for connection\nbutton 1 = back"
++u8 bg02_update_screen_open(void)
++{
++    return g_on_update_scr;
++}
++#else
++#define UPDATE_WAIT_TEXT "UPDATE MODE\nwaiting for connection\nbutton 1 = back"
++#endif
++
 +static void update_open_cb(lv_event_t *e)
 +{
 +    (void)e;
@@ -6088,6 +6312,7 @@ index 8cbf236..fa055ea 100644
 +    printf("update: enter (BLE on)\n");
 +    g_badge_update_active = 0;
 +    g_badge_mouse_mode = 0;   /* advertise as EC-BADGE */
++#ifndef CONFIG_BADGE_BOARD_BG02
 +    /* Clear stored SM bonds so a phone always pairs FROM SCRATCH on the update screen. A
 +     * stale bond (from an earlier pairing, or the same-MAC sibling badge the phone once paired)
 +     * makes the badge answer the phone's encryption with RECONNECT + a mismatched LTK ->
@@ -6118,10 +6343,15 @@ index 8cbf236..fa055ea 100644
 +        extern void rcsp_hid_att_require_encryption(u8 on);
 +        rcsp_hid_att_require_encryption(0);
 +    }
++#endif
 +    g_ble_want_on = 1;
 +    ble_on();
 +    lv_obj_set_style_bg_color(g_update_scr, lv_color_hex(0x0000C0), 0);   /* BLUE = v2 (dual-bank A1 OTA marker: v1 was green 0x00A000; blue confirms the 0xC0 OTA applied) */
++#ifdef CONFIG_BADGE_BOARD_BG02
++    lv_label_set_text(g_update_lbl, UPDATE_WAIT_TEXT);
++#else
 +    lv_label_set_text(g_update_lbl, "UPDATE MODE v2\nwaiting for connection\nbutton 1 = back");
++#endif
 +    lv_scr_load(g_update_scr);
 +    g_on_update_scr = 1;
 +    kp_set_one(g_update_keytgt);
@@ -6631,8 +6861,8 @@ index 8cbf236..fa055ea 100644
 +    lv_obj_set_style_text_align(g_detail_label, LV_TEXT_ALIGN_CENTER, 0);
 +    lv_obj_center(g_detail_label);
 +    lv_obj_t *back = g_detail_back = lv_btn_create(g_detail_scr);
-+    lv_obj_set_size(back, 200, 64);
-+    lv_obj_align(back, LV_ALIGN_BOTTOM_MID, 0, -20);
++    lv_obj_set_size(back, BADGE_PX(200), BADGE_PX(64));
++    lv_obj_align(back, LV_ALIGN_BOTTOM_MID, 0, BADGE_PX(-20));
 +    /* SHORT_CLICKED, not CLICKED: this port only fires CLICKED for taps <150 ms AND
 +     * <5 px of movement (lv_indev.c). A normal finger tap easily exceeds 150 ms, so
 +     * CLICKED is unreliable; SHORT_CLICKED fires on any non-long, non-scroll tap. */
@@ -6654,7 +6884,7 @@ index 8cbf236..fa055ea 100644
 +    lv_obj_set_style_text_color(plbl, lv_color_white(), 0);
 +    lv_obj_set_style_text_align(plbl, LV_TEXT_ALIGN_CENTER, 0);
 +    lv_label_set_text(plbl, "MOUSE TRACKPAD\ndrag = move   tap = click\nbutton 1 = back");
-+    lv_obj_align(plbl, LV_ALIGN_TOP_MID, 0, 24);
++    lv_obj_align(plbl, LV_ALIGN_TOP_MID, 0, BADGE_PX(24));
 +    /* Invisible keypad target for the trackpad screen: Button 1 (ENTER) "clicks" it to
 +     * go back. It's a separate object from g_mouse_scr so keypad activation never
 +     * reaches the trackpad's own press handlers. */
@@ -6672,29 +6902,42 @@ index 8cbf236..fa055ea 100644
 +        lv_obj_t *st = lv_label_create(g_settings_scr);
 +        lv_obj_set_style_text_color(st, lv_color_white(), 0);
 +        lv_label_set_text(st, "SETTINGS");
-+        lv_obj_align(st, LV_ALIGN_TOP_MID, 0, 24);
++        lv_obj_align(st, LV_ALIGN_TOP_MID, 0, BADGE_PX(24));
 +        lv_obj_t *up = g_settings_btns[0] = lv_btn_create(g_settings_scr);
-+        lv_obj_set_size(up, 260, 60);
-+        lv_obj_align(up, LV_ALIGN_TOP_MID, 0, 110);
++        lv_obj_set_size(up, BADGE_PX(260), BADGE_PX(60));
++        lv_obj_align(up, LV_ALIGN_TOP_MID, 0, BADGE_PX(110));
 +        lv_obj_add_event_cb(up, update_open_cb, LV_EVENT_SHORT_CLICKED, NULL);
 +        lv_obj_t *ul = lv_label_create(up);
 +        lv_label_set_text(ul, "Update");
 +        lv_obj_center(ul);
 +        lv_obj_t *br = g_settings_btns[1] = lv_btn_create(g_settings_scr);
-+        lv_obj_set_size(br, 260, 60);
-+        lv_obj_align(br, LV_ALIGN_TOP_MID, 0, 185);
++        lv_obj_set_size(br, BADGE_PX(260), BADGE_PX(60));
++        lv_obj_align(br, LV_ALIGN_TOP_MID, 0, BADGE_PX(185));
 +        lv_obj_add_event_cb(br, brightness_cb, LV_EVENT_SHORT_CLICKED, NULL);
 +        g_bright_lbl = lv_label_create(br);
 +        lv_label_set_text_fmt(g_bright_lbl, "Brightness %d/%d",
 +                              g_bright_idx + 1, BADGE_BRIGHT_STEPS);
 +        lv_obj_center(g_bright_lbl);
 +        lv_obj_t *sb = g_settings_btns[2] = lv_btn_create(g_settings_scr);
-+        lv_obj_set_size(sb, 200, 60);
-+        lv_obj_align(sb, LV_ALIGN_BOTTOM_MID, 0, -24);
++        lv_obj_set_size(sb, BADGE_PX(200), BADGE_PX(60));
++        lv_obj_align(sb, LV_ALIGN_BOTTOM_MID, 0, BADGE_PX(-24));
 +        lv_obj_add_event_cb(sb, settings_back_cb, LV_EVENT_SHORT_CLICKED, NULL);
 +        lv_obj_t *sbl = lv_label_create(sb);
 +        lv_label_set_text(sbl, "< Back");
 +        lv_obj_center(sbl);
++#ifdef CONFIG_BADGE_BOARD_BG02
++        lv_obj_t *off = g_settings_btns[3] = lv_btn_create(g_settings_scr);
++        lv_obj_add_event_cb(off, bg02_power_cb, LV_EVENT_SHORT_CLICKED, NULL);
++        lv_obj_add_event_cb(off, bg02_power_cb, LV_EVENT_DEFOCUSED, NULL);
++        g_power_label = lv_label_create(off);
++        lv_label_set_text(g_power_label, "Power off");
++        lv_obj_center(g_power_label);
++        lv_obj_t *rows[] = {up, br, off, sb};
++        for (int i = 0; i < 4; i++) {
++            lv_obj_set_size(rows[i], BADGE_PX(246), BADGE_PX(55));
++            lv_obj_align(rows[i], LV_ALIGN_TOP_MID, 0, BADGE_PX(64 + i * 64));
++        }
++#endif
 +    }
 +
 +    /* Update screen: HW-back only (like the trackpad). Red while waiting, green + locked
@@ -6721,11 +6964,11 @@ index 8cbf236..fa055ea 100644
 +    lv_obj_t *st_lbl = lv_label_create(g_scanner_scr);
 +    lv_obj_set_style_text_color(st_lbl, lv_color_white(), 0);
 +    lv_label_set_text(st_lbl, "BLUETOOTH SCANNER");
-+    lv_obj_align(st_lbl, LV_ALIGN_TOP_MID, 0, 16);
++    lv_obj_align(st_lbl, LV_ALIGN_TOP_MID, 0, BADGE_PX(16));
 +    
 +    g_scanner_list = lv_list_create(g_scanner_scr);
-+    lv_obj_set_size(g_scanner_list, 320, 242);   /* top a bit lower, ~60px bottom margin */
-+    lv_obj_align(g_scanner_list, LV_ALIGN_TOP_MID, 0, 58);
++    lv_obj_set_size(g_scanner_list, BADGE_PX(320), BADGE_PX(242));   /* top a bit lower, ~60px bottom margin */
++    lv_obj_align(g_scanner_list, LV_ALIGN_TOP_MID, 0, BADGE_PX(58));
 +    lv_obj_set_style_bg_color(g_scanner_list, lv_color_black(), 0);
 +    lv_obj_set_style_border_width(g_scanner_list, 0, 0);
 +    lv_obj_set_style_pad_row(g_scanner_list, 4, 0);
@@ -6735,7 +6978,7 @@ index 8cbf236..fa055ea 100644
 +         * label that pushes an added label to the RIGHT. A plain button leaves the label
 +         * LEFT-aligned as intended. */
 +        g_scanner_btns[i] = lv_btn_create(g_scanner_list);
-+        lv_obj_set_size(g_scanner_btns[i], LV_PCT(100), 50);
++        lv_obj_set_size(g_scanner_btns[i], LV_PCT(100), BADGE_PX(50));
 +        lv_obj_set_style_bg_color(g_scanner_btns[i], lv_color_hex(0x1A1A1A), 0);
 +        lv_obj_set_style_border_width(g_scanner_btns[i], 0, 0);
 +        lv_obj_clear_flag(g_scanner_btns[i], LV_OBJ_FLAG_SCROLLABLE);
@@ -6743,7 +6986,7 @@ index 8cbf236..fa055ea 100644
 +        g_scanner_lbls[i] = lv_label_create(g_scanner_btns[i]);
 +        lv_obj_set_style_text_color(g_scanner_lbls[i], lv_color_white(), 0);
 +        lv_obj_set_style_text_align(g_scanner_lbls[i], LV_TEXT_ALIGN_LEFT, 0);
-+        lv_obj_align(g_scanner_lbls[i], LV_ALIGN_LEFT_MID, 0, 0);
++        lv_obj_align(g_scanner_lbls[i], LV_ALIGN_LEFT_MID, 0, BADGE_PX(0));
 +
 +        /* Tap a device row -> open its detail scene. user_data carries the device index. */
 +        lv_obj_add_event_cb(g_scanner_btns[i], scanner_item_cb, LV_EVENT_SHORT_CLICKED,
@@ -6770,14 +7013,14 @@ index 8cbf236..fa055ea 100644
 +    g_scanner_detail_title = lv_label_create(g_scanner_detail_scr);
 +    lv_obj_set_style_text_color(g_scanner_detail_title, lv_color_hex(0x33C0FF), 0);
 +    lv_obj_set_style_text_align(g_scanner_detail_title, LV_TEXT_ALIGN_CENTER, 0);
-+    lv_obj_set_width(g_scanner_detail_title, 300);
++    lv_obj_set_width(g_scanner_detail_title, BADGE_PX(300));
 +    lv_label_set_long_mode(g_scanner_detail_title, LV_LABEL_LONG_DOT);
-+    lv_obj_align(g_scanner_detail_title, LV_ALIGN_TOP_MID, 0, 14);
++    lv_obj_align(g_scanner_detail_title, LV_ALIGN_TOP_MID, 0, BADGE_PX(14));
 +
 +    lv_obj_t *card = lv_obj_create(g_scanner_detail_scr);
 +    g_scanner_detail_card = card;   /* keep a handle to reset its scroll each time the scene opens */
-+    lv_obj_set_size(card, 300, 288);
-+    lv_obj_align(card, LV_ALIGN_TOP_MID, 0, 62);   /* a bit lower, more room below the title */
++    lv_obj_set_size(card, BADGE_PX(300), BADGE_PX(288));
++    lv_obj_align(card, LV_ALIGN_TOP_MID, 0, BADGE_PX(62));   /* a bit lower, more room below the title */
 +    lv_obj_set_style_bg_color(card, lv_color_black(), 0);   /* same as the background: no visible box */
 +    lv_obj_set_style_border_width(card, 0, 0);
 +    lv_obj_set_style_pad_all(card, 12, 0);
@@ -6786,9 +7029,9 @@ index 8cbf236..fa055ea 100644
 +    g_scanner_detail_lbl = lv_label_create(card);
 +    lv_obj_set_style_text_color(g_scanner_detail_lbl, lv_color_white(), 0);
 +    lv_obj_set_style_text_align(g_scanner_detail_lbl, LV_TEXT_ALIGN_LEFT, 0);
-+    lv_obj_set_width(g_scanner_detail_lbl, 276);
++    lv_obj_set_width(g_scanner_detail_lbl, BADGE_PX(276));
 +    lv_label_set_long_mode(g_scanner_detail_lbl, LV_LABEL_LONG_WRAP);
-+    lv_obj_align(g_scanner_detail_lbl, LV_ALIGN_TOP_LEFT, 0, 0);
++    lv_obj_align(g_scanner_detail_lbl, LV_ALIGN_TOP_LEFT, 0, BADGE_PX(0));
 +
 +    g_scanner_detail_keytgt = lv_btn_create(g_scanner_detail_scr);
 +    lv_obj_set_size(g_scanner_detail_keytgt, 1, 1);
@@ -6817,13 +7060,30 @@ index 8cbf236..fa055ea 100644
 +         * source to fill the 360x360 panel (a 360-wide slot image -> zoom 256 = crisp, no scaling).
 +         * GESTURE_BUBBLE so the swipe still reaches the screen's LV_EVENT_GESTURE handler. */
 +        const lv_img_dsc_t *wp = lock_img_resolve();
-+        u16 zoom = (u16)(256u * 360u / (wp->header.w ? wp->header.w : 360u));
++        u16 zoom = (u16)(256u * LCD_WIDTH / (wp->header.w ? wp->header.w : LCD_WIDTH));
 +        lv_obj_t *img = lv_img_create(g_lock_scr);
 +        lv_img_set_src(img, wp);
 +        lv_obj_center(img);
 +        lv_img_set_zoom(img, zoom);
 +        lv_obj_add_flag(img, LV_OBJ_FLAG_GESTURE_BUBBLE);
 +    }
++
++#ifdef CONFIG_BADGE_BG02_INPUT_DEBUG
++    /* Show an unmistakable test screen, even if the LVGL timer stalls. */
++    lv_obj_add_flag(lv_obj_get_child(g_lock_scr, 1), LV_OBJ_FLAG_HIDDEN);
++    lv_obj_add_flag(lv_obj_get_child(g_lock_scr, 0), LV_OBJ_FLAG_HIDDEN);
++    lv_obj_set_style_bg_color(g_lock_scr, lv_color_hex(0x102860), 0);
++    lv_obj_t *debug = lv_label_create(g_lock_scr);
++    lv_label_set_text(debug, "BG02 V8\nSTARTING INPUT TEST");
++    lv_obj_set_style_text_color(debug, lv_color_white(), 0);
++    lv_obj_set_style_bg_color(debug, lv_color_black(), 0);
++    lv_obj_set_style_bg_opa(debug, LV_OPA_COVER, 0);
++    lv_obj_set_style_pad_all(debug, 6, 0);
++    lv_obj_set_style_text_align(debug, LV_TEXT_ALIGN_CENTER, 0);
++    lv_obj_center(debug);
++    lv_obj_add_flag(debug, LV_OBJ_FLAG_GESTURE_BUBBLE);
++    lv_timer_create(bg02_input_debug_timer, 100, debug);
++#endif
 +
 +    /* Menu screen: title + one button per tool. */
 +    lv_obj_t *scr = lv_scr_act();
@@ -6835,11 +7095,17 @@ index 8cbf236..fa055ea 100644
 +    lv_obj_t *title = lv_label_create(scr);
 +    lv_obj_set_style_text_color(title, lv_color_white(), 0);
 +    lv_label_set_text(title, "BADGE TOOL");
-+    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 24);
++    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, BADGE_PX(24));
 +    for (int i = 0; i < 4; i++) {
 +        lv_obj_t *btn = g_menu_btns[i] = lv_btn_create(scr);
-+        lv_obj_set_size(btn, 280, 56);
-+        lv_obj_align(btn, LV_ALIGN_TOP_MID, 0, 70 + i * 68);
++#ifdef CONFIG_BADGE_BOARD_BG02
++        /* Keep the complete four-button menu inside the round 240px panel. */
++        lv_obj_set_size(btn, 164, 34);
++        lv_obj_align(btn, LV_ALIGN_TOP_MID, 0, 45 + i * 38);
++#else
++        lv_obj_set_size(btn, BADGE_PX(280), BADGE_PX(56));
++        lv_obj_align(btn, LV_ALIGN_TOP_MID, 0, BADGE_PX(70 + i * 68));
++#endif
 +        /* item 1 = Mouse (trackpad), item 2 = Scanner, item 3 = Ajustes (settings), others = detail stub. */
 +        lv_obj_add_event_cb(btn,
 +                            i == 1 ? mouse_open_cb : (i == 2 ? scanner_open_cb : (i == 3 ? settings_open_cb : spoof_open_cb)),
@@ -6870,7 +7136,7 @@ index 8cbf236..fa055ea 100644
 +     * touch off, so the badge powers on black (no RGB splash). A hardware key wakes it to the
 +     * lock image; a swipe opens the menu; the menu's "Lock" button returns here. */
 +    badge_menu_build();
-+#ifdef CONFIG_BADGE_BOARD_DG01
++#if defined(CONFIG_BADGE_BOARD_DG01) || defined(CONFIG_BADGE_BOARD_BG02)
 +    /* DG01: boot with the DISPLAY ON, not suspended.
 +     *
 +     * This board has a single button (PB7) and its wake path has never been exercised on
@@ -6884,7 +7150,9 @@ index 8cbf236..fa055ea 100644
 +        extern void badge_touch_set_enable(u8 en);
 +        badge_lock_show();
 +        lcd_drv_backlight_ctrl(g_bright_pct[g_bright_idx]);
++#ifndef CONFIG_BADGE_BG02_INPUT_DEBUG
 +        badge_touch_set_enable(1);
++#endif
 +    }
 +#else
 +    badge_lock_enter();
@@ -6894,7 +7162,7 @@ index 8cbf236..fa055ea 100644
  #if LV_USE_MONKEY != 0
      /*Create pointer monkey test*/
      lv_monkey_config_t monkey_pointer_config;
-@@ -1025,7 +2521,9 @@ static void lvgl_main_task(void *priv)
+@@ -1025,7 +2710,9 @@ static void lvgl_main_task(void *priv)
      lv_port_fs_init();
      lv_port_disp_init(priv);
      lv_port_indev_init();
@@ -6905,10 +7173,19 @@ index 8cbf236..fa055ea 100644
      lv_ui_src_pack_mode_init();
  
  #if LV_USE_GPU_COMPRESS
-@@ -1054,6 +2552,259 @@ static void lvgl_main_task(void *priv)
+@@ -1047,12 +2734,288 @@ static void lvgl_main_task(void *priv)
  
+ 
+     //刷新第一帧不需要事件触发
++#ifndef CONFIG_BADGE_BOARD_BG02
+     time_till_next = lv_timer_handler();
+     if (time_till_next != 0xFFFFFFFF) {
+         sys_hi_timeout_add(NULL, lvgl_timer_event_timeout, time_till_next);
+     }
+-
      ui_sysinfo_init();
- 
++#endif
++
 +#ifdef CONFIG_BADGE_MENU
 +    /* Badge menu: drive LVGL the standard, robust way — a simple task loop that calls
 +     * lv_timer_handler() periodically. The SDK's message-scheduled loop below is tuned
@@ -6916,7 +7193,9 @@ index 8cbf236..fa055ea 100644
 +     * chain desyncs after loading a screen and this "ui" task sleeps forever (the external
 +     * axs_poll task keeps reading, but LVGL is frozen — no input, no redraw). A
 +     * periodic lv_timer_handler() services the touch read_timer + animations every tick. */
++#ifndef CONFIG_BADGE_BOARD_BG02
 +    ble_off();   /* boot: BLE off (module-level — sticky via adv_ctrl_en). Turned on in Update/Mouse. */
++#endif
 +    /* NOTE: no classic close at boot. Classic already boots non-discoverable/non-connectable
 +     * (HCI_WRITE_SCAN_ENABLE:0), so nothing is exposed in the menu. A deferred bt_close_bredr()
 +     * here fired ~6s after boot and ran a SECOND heavy teardown (bt_set_stack_exiting(1) +
@@ -6976,6 +7255,9 @@ index 8cbf236..fa055ea 100644
 +                }
 +                g_charge_last_online = chg_now;
 +            }
++#ifdef CONFIG_BADGE_BOARD_BG02
++            bg02_power_tick();
++#endif
 +            while (g_charge_active) {   /* the charge screen owns the display until USB goes away */
 +                badge_charge_tick();    /* key peek + 5 s timeout + unplug check */
 +                lv_timer_handler();     /* keep redraws + the touch read_timer alive */
@@ -7006,7 +7288,24 @@ index 8cbf236..fa055ea 100644
 +            /* Not suspended: edge-detect the two hardware buttons for lock control.
 +             *   - Lock image: Button 1 (back) = suspend; Button 2 (other) = unlock -> menu.
 +             *   - Menu:       Button 1 (back) = lock (shows the image, the display stays on). */
-+#ifdef CONFIG_BADGE_BOARD_DG01
++#if defined(CONFIG_BADGE_BOARD_BG02)
++            {
++                extern volatile u8 g_badge_btn_ev;
++                u8 ev = g_badge_btn_ev;
++                if (ev) {
++                    g_badge_btn_ev = 0;
++                    if (lv_scr_act() == g_lock_scr) {
++                        if (ev == 2) { lv_scr_load(g_menu_scr); kp_set_menu(); }
++#ifndef CONFIG_BADGE_BG02_INPUT_DEBUG
++                        else if (ev == 1) { lv_scr_load(g_menu_scr); kp_set_menu(); }
++#endif
++                        else if (ev == 3) { badge_lock_enter(); }
++                    } else if (ev == 3) {
++                        badge_lock_show();
++                    }
++                }
++            }
++#elif defined(CONFIG_BADGE_BOARD_DG01)
 +            /* One-button semantics, classified on release (see keypad_read for the other
 +             * two tiers):
 +             *   lock image : short = open the menu, long = suspend
@@ -7068,7 +7367,7 @@ index 8cbf236..fa055ea 100644
 +                        lv_group_remove_all_objs(g_kp_group); g_kp_single = 0;   /* lock: ignore Back */
 +                    } else {
 +                        lv_obj_set_style_bg_color(g_update_scr, lv_color_hex(0x800000), 0);
-+                        lv_label_set_text(g_update_lbl, "UPDATE MODE\nwaiting for connection\nbutton 1 = back");
++                        lv_label_set_text(g_update_lbl, UPDATE_WAIT_TEXT);
 +                        kp_set_one(g_update_keytgt);
 +                    }
 +                }
@@ -7161,12 +7460,67 @@ index 8cbf236..fa055ea 100644
 +        }
 +    }
 +#endif
-+
+ 
      while (1) {
  
-         ret = os_taskq_pend_timeout(NULL, msg, ARRAY_SIZE(msg), timeout); //超时是为了模型改变，但未触发刷屏，设置最大延时30毫秒
+diff --git a/SDK/apps/common/ui/lvgl_v8/porting/lv_port_disp.c b/SDK/apps/common/ui/lvgl_v8/porting/lv_port_disp.c
+index 5d38ef7..64508b8 100644
+--- a/SDK/apps/common/ui/lvgl_v8/porting/lv_port_disp.c
++++ b/SDK/apps/common/ui/lvgl_v8/porting/lv_port_disp.c
+@@ -21,6 +21,9 @@
+ #include "perf_counter/perf_counter.h"
+ #include "ui/lcd/lcd_drive.h"
+ #include "ui/lcd/lcd_conf.h"
++#ifdef CONFIG_BADGE_BOARD_BG02
++#include "dbi.h"
++#endif
+ 
+ /*********************
+  *      DEFINES
+@@ -85,6 +88,19 @@ static void disp_rounder(struct _lv_disp_drv_t *disp_drv, lv_area_t *area)
+     area->y2 = (area->y2 & (~column)) + column;
+ }
+ 
++#ifdef CONFIG_BADGE_BOARD_BG02
++/* A partial rectangle is a complete SPI transfer. Wait until its DBI source
++ * buffer is idle before returning it to LVGL. This avoids the vendor
++ * refresh path's TE-dependent asynchronous transfer scheduling. */
++static void bg02_disp_flush(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *color)
++{
++    lcd_set_draw_area(area->x1, area->x2, area->y1, area->y2);
++    lcd_draw_kistart((u8 *)color, area->x1, area->x2, area->y1, area->y2);
++    lcd_wait_busy();
++    lv_disp_flush_ready(drv);
++}
++#endif
++
+ void lv_port_disp_init(void *param)
+ {
+     /*-------------------------
+@@ -150,7 +166,11 @@ void lv_port_disp_init(void *param)
+     disp_drv.ver_res = LCD_HEIGHT;
+ 
+     /*Used to copy the buffer's content to the display*/
++#ifdef CONFIG_BADGE_BOARD_BG02
++    disp_drv.flush_cb = bg02_disp_flush;
++#else
+     disp_drv.flush_cb = disp_flush;
++#endif
+ 
+     u8 row, column;
+     lcd_get_align(&row, &column);
+@@ -174,7 +194,9 @@ void lv_port_disp_init(void *param)
+     lv_disp_t *disp = lv_disp_drv_register(&disp_drv);
+     lv_timer_del(disp->refr_timer);
+     disp->refr_timer = NULL;
++#ifndef CONFIG_BADGE_BOARD_BG02
+     lv_port_flush_init();
++#endif
+ }
+ 
+ /**********************
 diff --git a/SDK/apps/common/ui/lvgl_v8/porting/lv_port_indev.c b/SDK/apps/common/ui/lvgl_v8/porting/lv_port_indev.c
-index ee2e4d7..5a64680 100644
+index ee2e4d7..8d925de 100644
 --- a/SDK/apps/common/ui/lvgl_v8/porting/lv_port_indev.c
 +++ b/SDK/apps/common/ui/lvgl_v8/porting/lv_port_indev.c
 @@ -96,12 +96,20 @@ void lv_indev_set_touch_timer_en(int en)
@@ -7217,7 +7571,7 @@ index ee2e4d7..5a64680 100644
  
      /*Later you should create group(s) with `lv_group_t * group = lv_group_create()`,
       *add objects to the group with `lv_group_add_obj(group, obj)`
-@@ -482,8 +499,106 @@ static int ui_scr_key_event_handler(struct key_event *key)
+@@ -482,8 +499,147 @@ static int ui_scr_key_event_handler(struct key_event *key)
  }
  
  /*Will be called by the library to read the mouse*/
@@ -7242,7 +7596,48 @@ index ee2e4d7..5a64680 100644
 +    static uint32_t s_last = LV_KEY_ENTER;
 +    u8 kv = g_badge_adkey_kv;
 +    uint32_t lvkey = 0;
-+#ifdef CONFIG_BADGE_BOARD_DG01
++#if defined(CONFIG_BADGE_BOARD_BG02)
++    /* The measured PB7 divider provides two independent keys. Classify
++     * on release so a long select press cannot also activate a menu item. */
++    {
++        static u8 pressed = NO_KEY;
++        static u32 down_ms;
++        static u32 emit;
++        if (kv != NO_KEY && pressed == NO_KEY) {
++            pressed = kv;
++            down_ms = timer_get_ms();
++        } else if (kv == NO_KEY && pressed != NO_KEY) {
++            u32 held = timer_get_ms() - down_ms;
++            bool focused = indev_keypad && indev_keypad->group && lv_group_get_focused(indev_keypad->group);
++            if (pressed == KEY_AD_NUM0) {
++                g_badge_btn_ev = held >= BADGE_BTN_LOCK_MS ? 3 : 1;
++                if (g_badge_btn_ev == 1 && focused) {
++                    emit = LV_KEY_ENTER;
++                }
++            } else if (pressed == KEY_AD_NUM1) {
++                g_badge_btn_ev = 2;
++                extern volatile unsigned char g_scanner_detail_active;
++                extern volatile unsigned char g_scanner_retry_req;
++                if (g_scanner_detail_active) {
++                    g_scanner_retry_req = 1;
++                } else if (focused) {
++                    emit = LV_KEY_NEXT;
++                }
++            }
++            pressed = NO_KEY;
++        }
++        if (emit) {
++            s_last = emit;
++            data->key = emit;
++            data->state = LV_INDEV_STATE_PR;
++            emit = 0;
++        } else {
++            data->key = s_last;
++            data->state = LV_INDEV_STATE_REL;
++        }
++        return;
++    }
++#elif defined(CONFIG_BADGE_BOARD_DG01)
 +    /* The DG01 has ONE physical button (adkey_config.c collapses its whole AD window to
 +     * KEY_AD_NUM0), so it cannot spare a key for NEXT and another for ENTER. Split it in
 +     * time instead, the usual one-button idiom:
@@ -16087,7 +16482,7 @@ index ec6407a..77321cf 100644
  const lv_font_t lv_font_montserrat_36 = {
  #else
 diff --git a/SDK/apps/common/update/update.c b/SDK/apps/common/update/update.c
-index 750ca30..5001168 100644
+index 750ca30..6ed76a3 100644
 --- a/SDK/apps/common/update/update.c
 +++ b/SDK/apps/common/update/update.c
 @@ -279,6 +279,11 @@ int update_result_deal()
@@ -16102,6 +16497,66 @@ index 750ca30..5001168 100644
  #if CONFIG_DEBUG_ENABLE
  #if TCFG_APP_BT_EN
      u8 check_update_param_len(void);
+@@ -718,6 +723,40 @@ static void update_exit_common_handle(int type, void *priv)
+     ota_status = 0;
+ }
+ 
++#if defined(CONFIG_BADGE_BOARD_BG02) && defined(CONFIG_BADGE_MENU)
++/* The factory VM is 44 KiB. V35922 staged its BLE loader in this RESFS
++ * tail on LJ733_MB_V1.5. Keep the factory resource volume and FDB intact.
++ * Addresses passed by the SDK are absolute, as in reusable_update.c. */
++#define BG02_LOADER_START 0x1dd000u
++#define BG02_LOADER_END   0x1fb000u
++extern u32 sfc_read(u8 *buf, u32 addr, u32 len);
++extern u32 sfc_write(const u8 *buf, u32 addr, u32 len);
++extern bool sfc_erase(int cmd, u32 addr);
++
++static bool bg02_loader_range(u32 addr, u32 len)
++{
++    return addr >= BG02_LOADER_START && addr < BG02_LOADER_END &&
++           len <= BG02_LOADER_END - addr;
++}
++
++static u32 bg02_loader_read(void *buf, u32 addr, u32 len)
++{
++    return bg02_loader_range(addr, len) ? sfc_read(buf, addr, len) : 0;
++}
++
++static u32 bg02_loader_write(void *buf, u32 addr, u32 len)
++{
++    return bg02_loader_range(addr, len) ? sfc_write(buf, addr, len) : 0;
++}
++
++static u32 bg02_loader_erase(u32 cmd, u32 addr)
++{
++    /* FLASH_ERASER in reserve_file_download.c. Never allow a chip erase. */
++    u32 len = cmd == 2 ? 4096 : cmd == 1 ? 65536 : 0;
++    return len && bg02_loader_range(addr & ~(len - 1), len) && sfc_erase(cmd, addr);
++}
++#endif
++
+ static void update_common_state_cbk(update_mode_info_t *info, u32 state, void *priv)
+ {
+     int type = info->type;
+@@ -751,7 +790,17 @@ static void update_common_state_cbk(update_mode_info_t *info, u32 state, void *p
+         update_exit_common_handle(info->type, priv);
+         break;
+     case EX_UPDATE_CH_UPDATE_START:
+-#if (CONFIG_REUSABLE_RESERVE)
++#if defined(CONFIG_BADGE_BOARD_BG02) && defined(CONFIG_BADGE_MENU)
++        if (priv && type == BLE_APP_UPDATA) {
++            loader_area_t *area = priv;
++            area->type = 0;
++            area->start_addr = BG02_LOADER_START;
++            area->usable_size = BG02_LOADER_END - BG02_LOADER_START;
++            area->read_hdl = bg02_loader_read;
++            area->write_hdl = bg02_loader_write;
++            area->erase_hdl = bg02_loader_erase;
++        }
++#elif (CONFIG_REUSABLE_RESERVE)
+         if (priv) {
+             if (reusable_loader_region((loader_area_t *)priv)) {
+                 log_error("default loader to vm\n");
 diff --git a/SDK/apps/watch/app_main.c b/SDK/apps/watch/app_main.c
 index eb881b5..a8e0806 100644
 --- a/SDK/apps/watch/app_main.c
@@ -16282,10 +16737,10 @@ index 0375c1f..43bd82d 100644
              /*拔出时退出床头时钟*/
  #if 0
 diff --git a/SDK/apps/watch/board/adkey_config.c b/SDK/apps/watch/board/adkey_config.c
-index 5792ccd..c728f9b 100644
+index 5792ccd..e61b839 100644
 --- a/SDK/apps/watch/board/adkey_config.c
 +++ b/SDK/apps/watch/board/adkey_config.c
-@@ -74,73 +74,50 @@ const struct adkey_platform_data *get_adkey_platform_data()
+@@ -74,73 +74,62 @@ const struct adkey_platform_data *get_adkey_platform_data()
          return &platform_data;
      }
  
@@ -16315,8 +16770,20 @@ index 5792ccd..c728f9b 100644
 +    platform_data.long_press_enable = 0;   // no HW long-press reset (avoids accidental resets when holding a navigation button)
      platform_data.long_press_time = 8;
  
--    platform_data.key_value[0] = KEY_AD_NUM0;
--    platform_data.key_value[1] = KEY_AD_NUM1;
++    /* Raw AD levels measured on the badge (PB7, internal pull-up, 12-bit 0..4095):
++     *   both buttons ~= 279,  button 1 ~= 405,  button 2 ~= 737,  idle ~= 4090.
++     * ad_value[] = inclusive UPPER bound of each window, ASCENDING; the driver
++     * (adkey.c) returns the first entry with ad_data <= ad_value[i]. The thresholds are
++     * the midpoints between adjacent levels; idle (~4090) sits above the last
++     * so no key matches at idle. */
++#if defined(CONFIG_BADGE_BOARD_BG02)
++    /* Factory CFG_ADKEY_ID selects PB7. Hardware measurements on BG02
++     * with the SDK's internal pull-up: first key 0, second key 373,
++     * released ~4015. Midpoints distinguish both physical keys. */
++    platform_data.ad_value[0] = 186;
+     platform_data.key_value[0] = KEY_AD_NUM0;
++    platform_data.ad_value[1] = 2194;
+     platform_data.key_value[1] = KEY_AD_NUM1;
 -    platform_data.enable    = 1;
 -
 -
@@ -16348,19 +16815,11 @@ index 5792ccd..c728f9b 100644
 -                ordering_res[j + 1][1] = tmp;
 -            }
 -        }
--    }
--
--    /*for test查看排序后的数据*/
--    /* for (i = 0; i < key_numbers; i++) { */
--    /*     printf("after ordering res:%d,s_number:%d\n", ordering_res[i][0], ordering_res[i][1]); */
--    /* } */
-+    /* Raw AD levels measured on the badge (PB7, internal pull-up, 12-bit 0..4095):
-+     *   both buttons ~= 279,  button 1 ~= 405,  button 2 ~= 737,  idle ~= 4090.
-+     * ad_value[] = inclusive UPPER bound of each window, ASCENDING; the driver
-+     * (adkey.c) returns the first entry with ad_data <= ad_value[i]. The thresholds are
-+     * the midpoints between adjacent levels; idle (~4090) sits above the last
-+     * so no key matches at idle. */
-+#if (defined TCFG_LCD_SPI_BADGE2_ENABLE && TCFG_LCD_SPI_BADGE2_ENABLE)
++    for (u8 k = 2; k < CONFIG_ADKEY_MAX_NUM; k++) {
++        platform_data.ad_value[k] = 0xffff;
+     }
++    platform_data.long_press_enable = 1;
++#elif defined(CONFIG_BADGE_BOARD_DG01)
 +    /* badge 2 has ONE physical button on PB7. Measured AD when pressed ~350..1150 (bounces
 +     * higher; press_min tracks the minimum). Collapsed to a single key window -> one
 +     * consistent key. The anti-glitch floor of 0 lives in adkey.c. Unused slots = 0xffff
@@ -16374,6 +16833,11 @@ index 5792ccd..c728f9b 100644
 +    platform_data.ad_value[2] = 1500;  platform_data.key_value[2] = KEY_AD_NUM1;  // button 2  (572..1500)
 +#endif
  
+-    /*for test查看排序后的数据*/
+-    /* for (i = 0; i < key_numbers; i++) { */
+-    /*     printf("after ordering res:%d,s_number:%d\n", ordering_res[i][0], ordering_res[i][1]); */
+-    /* } */
+-
 -    //配置 ad判断值与key值
 -    u16 tmp_value1, tmp_value2;
 -    for (i = 0; i < key_numbers; i++) {
@@ -16396,7 +16860,7 @@ index 5792ccd..c728f9b 100644
  
  #else
 diff --git a/SDK/apps/watch/board/br35/board_ac707n_demo/board_ac707n_demo.c b/SDK/apps/watch/board/br35/board_ac707n_demo/board_ac707n_demo.c
-index e006cb3..1a1644c 100644
+index e006cb3..034604a 100644
 --- a/SDK/apps/watch/board/br35/board_ac707n_demo/board_ac707n_demo.c
 +++ b/SDK/apps/watch/board/br35/board_ac707n_demo/board_ac707n_demo.c
 @@ -210,7 +210,7 @@ struct linein_dev_data linein_data = {
@@ -16408,7 +16872,19 @@ index e006cb3..1a1644c 100644
  
  #if TCFG_SPI_LCD_ENABLE
  //推屏使用有专门硬件模块,不是普通spi模块,io固定,根据屏幕驱动类似输出时序
-@@ -566,6 +566,15 @@ void board_init()
+@@ -224,7 +224,11 @@ LCD_SPI_PLATFORM_DATA_BEGIN(lcd_spi_data) = {
+ #else
+     .pin_reset = TCFG_LCD_PIN_RESET,
+     .pin_en = IO_PORTC_01,
++#ifdef CONFIG_BADGE_BOARD_BG02
++    .pin_en_ex = NO_CONFIG_PORT, /* V35922 lcd_spi_data at app offset 0xE20C8 */
++#else
+     .pin_en_ex = IO_PORTC_02,
++#endif
+     .pin_te = TCFG_LCD_PIN_TE,
+     .pin_bl = TCFG_LCD_PIN_BL,
+ #endif
+@@ -566,6 +570,15 @@ void board_init()
  
      board_power_init();
  
@@ -16424,7 +16900,7 @@ index e006cb3..1a1644c 100644
  #if TCFG_APP_RTC_EN
      rtc_dev_init(&rtc_dev_config);
  #endif
-@@ -683,6 +692,591 @@ void board_gpio_config_soft_poweroff(u32 *gpio_config)
+@@ -683,6 +696,686 @@ void board_gpio_config_soft_poweroff(u32 *gpio_config)
  }
  
  
@@ -16484,7 +16960,7 @@ index e006cb3..1a1644c 100644
 +#define AXS_ADDR_7BIT   0x63
 +#define AXS_RST_IO      IO_PORTA_02
 +#define AXS_INT_IO      IO_PORTB_08
-+#if (defined TCFG_LCD_SPI_BADGE2_ENABLE && TCFG_LCD_SPI_BADGE2_ENABLE)
++#if (defined CONFIG_BADGE_BOARD_DG01 || defined CONFIG_BADGE_BOARD_BG02)
 +/* badge 2 was ASSUMED to carry a CST816D on the HW-iic0 pins (the factory tp_cst816d uses
 + * hw iic0), bit-banged as plain GPIO — the HW iic0 controller is left uninitialized here.
 + * That assumption was never verified on a unit and measured FALSE on the DG01 2026-09-17:
@@ -16710,7 +17186,84 @@ index e006cb3..1a1644c 100644
 + *  else, every probe fails and g_tp_kind stays 0, which the on-screen readout reports as
 + *  "TP none". That is the next thing to suspect if this finds nothing.
 + * -------------------------------------------------------------------------- */
-+#if (defined TCFG_LCD_SPI_BADGE2_ENABLE && TCFG_LCD_SPI_BADGE2_ENABLE)
++#if defined(CONFIG_BADGE_BOARD_BG02)
++/* V35922 uses hardware IIC0 on PA6/PA5 with address 0x15, PC3
++ * reset and PB8 falling-edge interrupt. The LCD owns the shared reset.
++ * Select the hardware configuration explicitly: get_iic_config()
++ * defaults to the empty software-IIC table in this translation unit. */
++volatile u8 g_bg02_tp_id;
++volatile u8 g_bg02_tp_stage;
++volatile s32 g_bg02_tp_error;
++volatile u32 g_bg02_tp_int_low_count;
++volatile u32 g_bg02_tp_read_count;
++static u8 bg02_iic_ready;
++
++static void bg02_tp_probe_id(void)
++{
++    u8 id = 0;
++    u8 reg = CST_REG_CHIPID;
++    g_bg02_tp_error = system_iic_read_nbytes(0, CST_ADDR_7BIT, &reg, 1, &id, 1);
++    if (g_bg02_tp_error >= 0 && id != 0 && id != 0xff) {
++        g_bg02_tp_id = id;
++        if (id == 0xb6 || id == 0xc1) {
++            u8 disable_sleep = 1;
++            reg = CST_REG_SLEEP;
++            system_iic_write_nbytes(0, CST_ADDR_7BIT, &reg, 1, &disable_sleep, 1);
++        }
++    }
++}
++
++static int bg02_tp_init(void)
++{
++    g_bg02_tp_stage = 1;
++    if (!bg02_iic_ready) {
++        g_bg02_tp_error = system_iic_init(0, get_hw_iic_config(0));
++        if (g_bg02_tp_error != 0) {
++            system_iic_deinit(0);
++            return -1;
++        }
++        bg02_iic_ready = 1;
++    }
++    gpio_set_mode(IO_PORT_SPILT(IO_PORTB_08), PORT_INPUT_PULLUP_10K);
++    g_bg02_tp_stage = 2;
++    g_bg02_tp_id = 0;
++    bg02_tp_probe_id();
++    g_bg02_tp_stage = 3;
++    return 0;
++}
++
++static void bg02_tp_deinit(void)
++{
++    if (bg02_iic_ready) {
++        system_iic_deinit(0);
++        bg02_iic_ready = 0;
++    }
++    gpio_set_mode(IO_PORT_SPILT(IO_PORTB_08), PORT_HIGHZ);
++    g_bg02_tp_stage = 0;
++}
++
++static int bg02_tp_read(u16 *px, u16 *py)
++{
++    u8 reg = 0;
++    u8 d[7] = {0};
++    if (!gpio_read(IO_PORTB_08)) {
++        g_bg02_tp_int_low_count++;
++    }
++    g_bg02_tp_error = system_iic_read_nbytes(0, CST_ADDR_7BIT, &reg, 1, d, sizeof(d));
++    if (g_bg02_tp_error < 0) {
++        return 0;
++    }
++    g_bg02_tp_read_count++;
++    if (g_bg02_tp_id == 0) {
++        bg02_tp_probe_id();
++    }
++    *px = ((u16)(d[3] & 0x0f) << 8) | d[4];
++    *py = ((u16)(d[5] & 0x0f) << 8) | d[6];
++    return (d[2] & 0x0f) == 1 && *px < LCD_WIDTH && *py < LCD_HEIGHT;
++}
++#define badge_tp_init bg02_tp_init
++#define badge_tp_read bg02_tp_read
++#elif defined(CONFIG_BADGE_BOARD_DG01)
 +u8 g_tp_kind   = 0;    /* 0 = nothing answered, 1 = AXS5106L, 2 = CST816D */
 +u8 g_tp_id     = 0;    /* the chip-ID byte that answered */
 +u8 g_tp_pinset = 0;    /* 0 = PB1/PB2, 1 = PA5/PA6 */
@@ -16763,7 +17316,12 @@ index e006cb3..1a1644c 100644
 + * the UI: every consumer (LVGL, the Mouse trackpad, the on-screen readout) then sees one
 + * consistent coordinate space. If a future unit turns out to be mirrored on one axis only,
 + * invert just that axis here -- nothing else changes. */
++#ifdef CONFIG_BADGE_BOARD_BG02
++/* Check orientation during hardware bring-up. */
++#define TP_ROTATE_180   0
++#else
 +#define TP_ROTATE_180   1
++#endif
 +
 +static int badge_tp_read_any(u16 *px, u16 *py)
 +{
@@ -16905,7 +17463,12 @@ index e006cb3..1a1644c 100644
 + * the upper half stale (Y read back as e.g. 0x10006A) so LVGL rejected the point
 + * ("Y greater than ver. res") — that broke clicks and flooded warnings every frame. */
 +static volatile u8 g_axs_ready = 0;   /* touch init succeeded (set once by axs_poll_task) */
-+static volatile u8 g_axs_want  = 1;   /* lock/screensaver gate: 0 = stop polling the touch (power saving) */
++#ifdef CONFIG_BADGE_BOARD_BG02
++/* Wait until LVGL has initialized the panel and released shared PC3. */
++static volatile u8 g_axs_want = 0;
++#else
++static volatile u8 g_axs_want  = 1;
++#endif   /* lock/screensaver gate: 0 = stop polling the touch (power saving) */
 +
 +/* Enable/disable touch polling at runtime (used by the lock/screensaver mode). This only
 + * changes the gate — it doesn't re-init the chip, so wake is instant and races nothing against
@@ -16937,7 +17500,9 @@ index e006cb3..1a1644c 100644
 +static void axs_poll_task(void *priv)
 +{
 +    (void)priv;
++#ifndef CONFIG_BADGE_BOARD_BG02
 +    g_axs_ready = (badge_tp_init() == 0);
++#endif
 +    if (!g_axs_ready) {
 +        printf("touch: init failed\n");
 +    }
@@ -16960,6 +17525,12 @@ index e006cb3..1a1644c 100644
 +            }
 +        } else {
 +            g_tp_cdown = 0;
++#ifdef CONFIG_BADGE_BOARD_BG02
++            if (!g_axs_want && g_axs_ready) {
++                bg02_tp_deinit();
++                g_axs_ready = 0;
++            }
++#endif
 +        }
 +        os_time_dly(2);     /* ~20 ms: well inside LVGL's input period, off its timer */
 +    }
@@ -17017,7 +17588,7 @@ index e006cb3..1a1644c 100644
  
  
 diff --git a/SDK/apps/watch/board/br35/board_ac707n_demo/board_ac707n_demo_cfg.h b/SDK/apps/watch/board/br35/board_ac707n_demo/board_ac707n_demo_cfg.h
-index 1757096..edec02b 100644
+index 1757096..f290a08 100644
 --- a/SDK/apps/watch/board/br35/board_ac707n_demo/board_ac707n_demo_cfg.h
 +++ b/SDK/apps/watch/board/br35/board_ac707n_demo/board_ac707n_demo_cfg.h
 @@ -21,7 +21,11 @@
@@ -17033,7 +17604,33 @@ index 1757096..edec02b 100644
  //                                  NTC配置                                       //
  //*********************************************************************************//
  #define NTC_DET_EN      0
-@@ -111,8 +115,26 @@
+@@ -96,7 +100,24 @@
+ //                                 FLASH dev分区                                   //
+ //*********************************************************************************//
+ //分区配置
+-#if (!TCFG_UI_ENABLE)//不开UI时，不使用文件系统
++#if defined(CONFIG_BADGE_BOARD_BG02)
++/* The V35922 RESFS volume ends below 0x1A4000. Use the first 64 KiB
++ * of its factory-erased tail for FDB and preserve the remaining space
++ * until the update loader's staging allocation has been measured. */
++#define TCFG_VIRFAT_FLASH_ENABLE              DISABLE
++#define TCFG_VIRFAT_INSERT_FLASH_ENABLE       DISABLE
++#define TCFG_VIRFAT_EXT_FLASH_ENABLE          DISABLE
++#define TCFG_SDFILE_INSERT_FLASH_ENABLE       ENABLE
++#define TCFG_SDFILE_EXTERN_FLASH_ENABLE       DISABLE
++#define TCFG_SDFILE_FLASH_DEV_PATY_BASE       0x104000
++#define TCFG_SDFILE_FLASH_DEV_PATY_SIZE       0x089000
++#define TCFG_DATA_STORAGE_FDB_ENABLE          ENABLE
++#define TCFG_DATA_STORAGE_FDB_EXFLASH_ENABLE  DISABLE
++#define TCFG_DATA_STORAGE_VM_ENABLE           DISABLE
++#define TCFG_DATA_DEV_NAME                    "watch_data"
++#define TCFG_DATA_FLASH_DEV_PATY_BASE          0x1A4000
++#define TCFG_DATA_FLASH_DEV_PATY_SIZE          0x010000
++#elif (!TCFG_UI_ENABLE)//不开UI时，不使用文件系统
+ 
+ #define TCFG_VIRFAT_FLASH_ENABLE					DISABLE		//虚拟文件系统
+ 
+@@ -111,8 +132,26 @@
  #define TCFG_DATA_STORAGE_VM_ENABLE   		DISABLE		//用户数据存VM
  
  #define TCFG_DATA_DEV_NAME         			"watch_data"
@@ -17061,7 +17658,7 @@ index 1757096..edec02b 100644
  #else//(!TCFG_UI_ENABLE)
  //------------------------------------------------------------------------------------------
  //ONLY_INSIDE_FLASH//只有内置flash，按8M规划
-@@ -139,6 +161,69 @@
+@@ -139,6 +178,69 @@
  #define TCFG_DATA_FLASH_DEV_PATY_BASE			0x7FE000//(TCFG_WATCH_INSERT_FLASH_BASE + TCFG_WATCH_INSERT_FLASH_SIZE)
  #define TCFG_DATA_FLASH_DEV_PATY_SIZE			0x28000 //160K
  
@@ -17131,7 +17728,7 @@ index 1757096..edec02b 100644
  //------------------------------------------------------------------------------------------
  //ONLY_INSIDE_FLASH//只有内置flash，按16M规划
  #elif ((!TCFG_NORFLASH_DEV_ENABLE)&&(!TCFG_NANDFLASH_DEV_ENABLE)&&(CONFIG_FLASH_SIZE == 16*1024*1024))
-@@ -259,6 +344,15 @@
+@@ -259,6 +361,15 @@
  #define TCFG_TOUCH_PANEL_ENABLE 				1
  #define TCFG_TP_CST816D_ENABLE 					1
  #define TCFG_TP_FT3X68_ENABLE 					0
@@ -17147,7 +17744,7 @@ index 1757096..edec02b 100644
  #define TCFG_TP_SLEEP_EN                        1
  #define TCFG_TP_INT_IO      					IO_PORTB_08 //TP中断脚
  #define TCFG_TP_RESET_IO    					IO_PORTA_02 //TP复位脚
-@@ -269,8 +363,18 @@
+@@ -269,8 +380,22 @@
  //*********************************************************************************//
  #define TCFG_SPI_LCD_ENABLE 1//spi lcd开关
  #define TCFG_LCD_SPI_ICNA3310B_ENABLE 0
@@ -17157,8 +17754,12 @@ index 1757096..edec02b 100644
 + * This single knob also picks the touch controller and the ADKEY thresholds: the
 + * DG01-specific code in board_ac707n_demo.c and board/adkey_config.c is all gated
 + * on TCFG_LCD_SPI_BADGE2_ENABLE. */
-+#ifdef CONFIG_BADGE_BOARD_DG01
++#ifdef CONFIG_BADGE_BOARD_BG02
  #define TCFG_LCD_SPI_ST77916_ENABLE 0
++#define TCFG_LCD_SPI_BADGE2_ENABLE  0
++#define TCFG_LCD_SPI_BG02_ENABLE    1
++#elif defined(CONFIG_BADGE_BOARD_DG01)
++#define TCFG_LCD_SPI_ST77916_ENABLE 0
 +#define TCFG_LCD_SPI_BADGE2_ENABLE  1  // DG01 wristband: "badge2_360" panel (lc9855-class, DE/DF paging) + CST816D touch
 +#else
 +#define TCFG_LCD_SPI_ST77916_ENABLE 1  // badge 1 panel (HTY243165LCM, DE/DF paging) + AXS5106L touch
@@ -17167,7 +17768,19 @@ index 1757096..edec02b 100644
  #define TCFG_LCD_SPI_SH8501A_ENABLE 0
  #define TCFG_LCD_SPI_SH8601A_ENABLE 0
  #define TCFG_LCD_QSPI_ST77903_V2_ENABLE 0
-@@ -550,7 +654,7 @@
+@@ -279,7 +404,11 @@
+ #define TCFG_LCD_MCU_JD5858_ENABLE 0
+ #define TCFG_LCD_RGB_ST7789V_ENABLE 0
+ #define TCFG_LCD_RGB_ENABLE 0
++#ifdef CONFIG_BADGE_BOARD_BG02
++#define TCFG_LCD_MATCH_MODE 1  // Match both drivers by panel ID
++#else
+ #define TCFG_LCD_MATCH_MODE 0
++#endif
+ #define LCD_MATCH_BY_LOGO   0 //通过屏驱logo来匹配
+ #define LCD_LOGO            "null"
+ #define TCFG_LCD_TE_USED_PEND 1
+@@ -550,7 +679,7 @@
  #define TCFG_QMI8658_DETECT_IO               	(-1) //传感器中断io
  #define TCFG_QMI8658_AD0_SELETE_IO              (-1) //iic地址选择io
  //lsm6dsl cfg
@@ -25307,7 +25920,7 @@ index 0000000..828ec24
 +
 +#endif
 diff --git a/SDK/apps/watch/board/br35/sdk_config.h b/SDK/apps/watch/board/br35/sdk_config.h
-index 7c1c44f..7618868 100644
+index 7c1c44f..2993c60 100644
 --- a/SDK/apps/watch/board/br35/sdk_config.h
 +++ b/SDK/apps/watch/board/br35/sdk_config.h
 @@ -14,8 +14,8 @@
@@ -25321,16 +25934,22 @@ index 7c1c44f..7618868 100644
  #define TCFG_EXCEPTION_LOG_ENABLE 1 // 打印异常信息
  #define TCFG_EXCEPTION_RESET_ENABLE 0 // 异常自动复位
  #define TCFG_CONFIG_DEBUG_RECORD_ENABLE 0 // 异常存flash
-@@ -31,7 +31,7 @@
+@@ -31,8 +31,13 @@
  
  #define CONFIG_SPI_DATA_WIDTH 4 // flash通信
  #define CONFIG_SPI_MODE 1 // flash模式
 -#define CONFIG_FLASH_SIZE 0x800000 // flash容量
++#ifdef CONFIG_BADGE_BOARD_BG02
++#define CONFIG_FLASH_SIZE 0x200000 // BG02 internal NOR
++#define TCFG_VM_SIZE 44 // 44 KiB factory VM partition
++#else
 +#define CONFIG_FLASH_SIZE 0x400000 // flash capacity  (badge: 4M)
  #define TCFG_VM_SIZE 32 // VM大小（K）
++#endif
  #define CONFIG_FLASH_DTR_EN 1 // flash-dtr使能
  #define CONFIG_FLASH_WPS_EN 0 // flash-上电写保护使能
-@@ -74,11 +74,11 @@
+ #define CONFIG_VOTP_SIZE 128 // votp size（Byte）
+@@ -74,11 +79,11 @@
  #define TCFG_USB_SLAVE_HID_ENABLE 1 // HID使能
  #define MSD_BLOCK_NUM 1 // MSD缓存块数
  #define USB_AUDIO_VERSION USB_AUDIO_VERSION_1_0 // UAC协议版本
@@ -25344,7 +25963,7 @@ index 7c1c44f..7618868 100644
  #define MIC_AUDIO_RATE_NUM 1 // MIC采样率列表
  #define MIC_AUDIO_RES 16 // MIC位宽1
  #define MIC_AUDIO_RES_2 0 // MIC位宽2
-@@ -162,31 +162,31 @@
+@@ -162,31 +167,31 @@
  
  // ------------电源配置.json------------
  #define TCFG_CLOCK_OSC_HZ 24000000 // 晶振频率
@@ -25385,7 +26004,7 @@ index 7c1c44f..7618868 100644
  #define TCFG_RECHARGE_VOLTAGE 4000 // 复充电压(mV)
  #define TCFG_LDOIN_PULLDOWN_EN 1 // 下拉电阻开关
  #define TCFG_LDOIN_PULLDOWN_LEV CHARGE_PULLDOWN_200K // 下拉电阻档位
-@@ -201,17 +201,27 @@
+@@ -201,17 +206,35 @@
  // ------------电源配置.json------------
  
  // ------------LCD_UI配置.json------------
@@ -25409,14 +26028,22 @@ index 7c1c44f..7618868 100644
  #define TCFG_LCD_PIN_CS IO_PORTA_07 // LCD CS
 -#define TCFG_LCD_PIN_BL	IO_LCD_PG // LCD BLCKLIGHT
 +#define TCFG_LCD_PIN_BL	IO_LCD_PG // LCD BACKLIGHT
++#ifdef CONFIG_BADGE_BOARD_BG02
++#define TCFG_LCD_PIN_DC IO_PORTA_09 // SPI 4-wire DC, as in the factory descriptors
++#else
  #define TCFG_LCD_PIN_DC IO_PORTA_02 // LCD DC
++#endif
  #define TCFG_LCD_PIN_EN NO_CONFIG_PORT // LCD EN
++#ifdef CONFIG_BADGE_BOARD_BG02
++#define TCFG_LCD_PIN_TE NO_CONFIG_PORT // synchronous flush does not require TE
++#else
  #define TCFG_LCD_PIN_TE IO_PORTC_00 // LCD TE
 -#endif // TCFG_UI_ENABLE
++#endif
  // ------------LCD_UI配置.json------------
  
  // ------------蓝牙配置.json------------
-@@ -221,29 +231,37 @@
+@@ -221,29 +244,37 @@
  #define TCFG_BT_PAGE_TIMEOUT 8 // 单次回连时间(s)
  #define TCFG_BT_POWERON_PAGE_TIME 30 // 开机回连超时(s)
  #define TCFG_BT_TIMEOUT_PAGE_TIME 120 // 超距断开回连超时(s)
@@ -25465,7 +26092,7 @@ index 7c1c44f..7618868 100644
  #define TCFG_USER_EMITTER_ENABLE 0 // 发射器开关
  #define CONFIG_BT_MODE 1 // 模式选择
  #define TCFG_NORMAL_SET_DUT_MODE 0 // NORMAL模式下使能DUT测试
-@@ -260,9 +278,21 @@
+@@ -260,9 +291,21 @@
  #define TCFG_USER_BLE_ENABLE 1 // BLE
  #if TCFG_USER_BLE_ENABLE
  #define TCFG_BT_BLE_TX_POWER 5 // 最大发射功率
@@ -25487,7 +26114,7 @@ index 7c1c44f..7618868 100644
  #define TCFG_BLE_ADV_DYNAMIC_SWITCH 1 // BLE广播动态调整
  #endif // TCFG_USER_BLE_ENABLE
  
-@@ -281,7 +311,7 @@
+@@ -281,7 +324,7 @@
  #define TCFG_DEV_UPDATE_EN 0 // 设备升级（USB、SD卡）
  #define TCFG_COMPELTE_UFW_NAND_EN 0 // 升级文件存放本地触发升级（nandflash）
  #define TCFG_COMPELTE_UFW_NOR_EN 0 // 升级文件存放本地触发升级（norflash升级）
@@ -25496,7 +26123,7 @@ index 7c1c44f..7618868 100644
  #define TCFG_NORFLASH_UPDATE_EN 0 // norflash_flash升级，目前功能没用到
  #define TCFG_UPDATE_RESOURCE_EN 1 // 升级资源（除代码以外的其他部分）
  #define TCFG_TEST_BOX_WIRELESS_EN 1 // 测试盒无线升级
-@@ -323,16 +353,16 @@
+@@ -323,16 +366,16 @@
  #define TCFG_DEC_MP3_ENABLE 0 // MP3
  #define TCFG_DEC_AAC_ENABLE 0 // AAC
  #define TCFG_DEC_F2A_ENABLE 0 // F2A
@@ -25518,7 +26145,7 @@ index 7c1c44f..7618868 100644
  #define TCFG_ENC_OPUS_ENABLE 0 // OPUS
  #define TCFG_ENC_SPEEX_ENABLE 0 // SPEEX
 diff --git a/SDK/apps/watch/include/ui/lcd/lcd_conf.h b/SDK/apps/watch/include/ui/lcd/lcd_conf.h
-index 22e3f75..84877a9 100644
+index 22e3f75..7f71863 100644
 --- a/SDK/apps/watch/include/ui/lcd/lcd_conf.h
 +++ b/SDK/apps/watch/include/ui/lcd/lcd_conf.h
 @@ -16,8 +16,13 @@
@@ -25537,6 +26164,18 @@ index 22e3f75..84877a9 100644
  #endif
  
  
+@@ -72,6 +77,11 @@
+ #define LCD_HEIGHT 172
+ #endif
+ 
++#if defined(TCFG_LCD_SPI_BG02_ENABLE) && TCFG_LCD_SPI_BG02_ENABLE
++#define LCD_WIDTH  240
++#define LCD_HEIGHT 240
++#endif
++
+ #ifndef LCD_WIDTH
+ #error "Macro LCD_WIDTH Undefined"
+ #endif
 diff --git a/SDK/apps/watch/include/ui/ui_app_def.h b/SDK/apps/watch/include/ui/ui_app_def.h
 index 2d60c68..c06b9ec 100644
 --- a/SDK/apps/watch/include/ui/ui_app_def.h
@@ -25843,18 +26482,19 @@ index 152b1f6..1face23 100644
  
  #if ((defined TCFG_AUDIO_ASR_DEVELOP) && (TCFG_AUDIO_ASR_DEVELOP == ASR_CFG_USER_DEFINED))
 diff --git a/SDK/build/Makefile.mk b/SDK/build/Makefile.mk
-index 8b6e87e..32869c0 100644
+index 8b6e87e..4c42208 100644
 --- a/SDK/build/Makefile.mk
 +++ b/SDK/build/Makefile.mk
-@@ -805,6 +805,7 @@ c_SRC_FILES := \
+@@ -805,6 +805,8 @@ c_SRC_FILES := \
  	cpu/br35/ui_driver/lcd_drive/lcd_spi/lcd_qspi_ST77903_400x400_v2.c \
  	cpu/br35/ui_driver/lcd_drive/lcd_spi/lcd_qspi_sh8501a_240x296.c \
  	cpu/br35/ui_driver/lcd_drive/lcd_spi/lcd_qspi_st77916_320x385.c \
 +	cpu/br35/ui_driver/lcd_drive/lcd_spi/lcd_qspi_badge2_360x360.c \
++	cpu/br35/ui_driver/lcd_drive/lcd_spi/lcd_spi_bg02_240x240.c \
  	cpu/br35/ui_driver/lcd_drive/lcd_spi/lcd_spi_gc9307_RQ_BOE_172x320.c \
  	cpu/br35/ui_driver/lcd_drive/lcd_spi/lcd_spi_rm69330_454x454.c \
  	cpu/br35/ui_driver/lcd_drive/lcd_spi/lcd_spi_sh8601a_454x454.c \
-@@ -1107,11 +1108,19 @@ pre_build:
+@@ -1107,11 +1109,19 @@ pre_build:
  	$(QUITE) $(FIXBAT) $(POST_SCRIPT)
  	$(QUITE) $(CC) $(CFLAGS) $(DEFINES) $(INCLUDES) -DEXPORT_PLATFORM_AUDIO_PDM_ENABLE=0 -DEXPORT_PLATFORM_HW_MATH_VERSION=0 -DEXPORT_PLATFORM_AUDIO_UART_SENDER_ENABLE=1 -DEXPORT_PLATFORM_AUDIO_SMART_VOICE_ENABLE=1 -DEXPORT_PLATFORM_AUDIO_WM8978_ENABLE=0 -DEXPORT_PLATFORM_AUDIO_ALINK_ENABLE=0 -D__LD__ -DEXPORT_PLATFORM_AUDIO_SPDIF_ENABLE=0 -DEXPORT_PLATFORM_AUDIO_EFFECT_DEMO_ENABLE=0 -DEXPORT_PLATFORM_AUDIO_FM_ENABLE=0 -DEXPORT_PLATFORM_AUDIO_TDM_ENABLE=0 -E -P cpu/br35/tools/isd_config_rule.c -o cpu/br35/tools/isd_config.ini
  
@@ -25889,7 +26529,7 @@ index 415f592..4bb9f0a 100644
  	apps/common/third_party_profile/jieli/rcsp/adv/ble_rcsp_adv.c \
  	apps/common/third_party_profile/jieli/rcsp/rcsp_functions/rcsp.c \
 diff --git a/SDK/cpu/br35/tools/download.c b/SDK/cpu/br35/tools/download.c
-index 6956fdc..f0d65fe 100644
+index 6956fdc..004ddab 100644
 --- a/SDK/cpu/br35/tools/download.c
 +++ b/SDK/cpu/br35/tools/download.c
 @@ -4,6 +4,7 @@
@@ -25919,7 +26559,7 @@ index 6956fdc..f0d65fe 100644
  
  
  cat text.bin data.bin data_code.bin aec.bin aac.bin psr_data_code.bin d_ram_data.bin i_ram_data_code.bin > app.bin
-@@ -39,11 +42,89 @@ cat text.bin data.bin data_code.bin aec.bin aac.bin psr_data_code.bin d_ram_data
+@@ -39,11 +42,91 @@ cat text.bin data.bin data_code.bin aec.bin aac.bin psr_data_code.bin d_ram_data
  
  /* /opt/utils/strip-ini -i isd_config.ini -o isd_config.ini */
  
@@ -25953,13 +26593,15 @@ index 6956fdc..f0d65fe 100644
 +## 0xF7000 to 0x100000 -- the unit's update loader then finds no file matching its
 +## local alignment/offset and pass 2 writes nothing. Board comes from the same -D the
 +## Makefile feeds this file's preprocessor.
-+#ifdef CONFIG_BADGE_BOARD_DG01
++#ifdef CONFIG_BADGE_BOARD_BG02
++BADGE_BOARD="${BADGE_BOARD:-bg02}"
++#elif defined(CONFIG_BADGE_BOARD_DG01)
 +BADGE_BOARD="${BADGE_BOARD:-dg01}"
 +#else
 +BADGE_BOARD="${BADGE_BOARD:-e87}"
 +#endif
 +EX_API_ARG="-ex_api_bin user_api.bin"
-+if [ "${BADGE_BOARD}" = "dg01" ]; then EX_API_ARG=""; fi
++if [ "${BADGE_BOARD}" = "dg01" ] || [ "${BADGE_BOARD}" = "bg02" ]; then EX_API_ARG=""; fi
 +echo "download.sh: board ${BADGE_BOARD}"
 +
 +KEY_ARG=""
@@ -26012,14 +26654,33 @@ index 6956fdc..f0d65fe 100644
  #else
  
 diff --git a/SDK/cpu/br35/tools/isd_config_rule.c b/SDK/cpu/br35/tools/isd_config_rule.c
-index 2eac6ee..e2e17d3 100644
+index 2eac6ee..0b231d4 100644
 --- a/SDK/cpu/br35/tools/isd_config_rule.c
 +++ b/SDK/cpu/br35/tools/isd_config_rule.c
-@@ -403,6 +403,46 @@ FILE_LIST = (file = ota.bin: type = 100);
+@@ -403,6 +403,65 @@ FILE_LIST = (file = ota.bin: type = 100);
  // #	1:  下载代码时不操作指定区域
  // #	2:  下载代码时给指定区域加上保护
  // ############################################################################
-+#ifdef CONFIG_BADGE_BOARD_DG01
++#ifdef CONFIG_BADGE_BOARD_BG02
++// Factory geometry verified against V35922. RESFS is grafted as EXT_RESERVED
++// by the host packer using the owner's original dump.
++[RESERVED_CONFIG]
++PRCT_ADR = 0;
++PRCT_LEN = 0xF9000;
++PRCT_OPT = 2;
++VM_ADR = 0xF9000;
++VM_LEN = 0xB000;
++VM_OPT = 1;
++MODE_ADR = 0x104000;
++MODE_LEN = 0x89000;
++MODE_OPT = 1;
++EXIF_ADR = 0x1FD000;
++EXIF_LEN = 0x1000;
++EXIF_OPT = 1;
++BTIF_ADR = 0x1FE000;
++BTIF_LEN = 0x1000;
++BTIF_OPT = 1;
++#elif defined(CONFIG_BADGE_BOARD_DG01)
 +// ############################################################################
 +// # DG01: the on-flash area table must match the unit's factory table, or the
 +// # RCSP update loader rejects the image (UPDATE_RESULT_UFW_ALGIN_OF_OFFSET_
@@ -26062,7 +26723,7 @@ index 2eac6ee..e2e17d3 100644
  [RESERVED_CONFIG]
  BTIF_ADR = CONFIG_BTIF_ADDR;
  BTIF_LEN = CONFIG_BTIF_LEN;
-@@ -571,6 +611,7 @@ FINDMY_OPT = CONFIG_FINDMY_INFO_OPT;
+@@ -571,6 +630,7 @@ FINDMY_OPT = CONFIG_FINDMY_INFO_OPT;
  
  #endif
  
@@ -26711,6 +27372,238 @@ index d5c07f0..c922844 100644
  #endif
 -
 -
+diff --git a/SDK/cpu/br35/ui_driver/lcd_drive/lcd_spi/lcd_spi_bg02_240x240.c b/SDK/cpu/br35/ui_driver/lcd_drive/lcd_spi/lcd_spi_bg02_240x240.c
+new file mode 100644
+index 0000000..28d415d
+--- /dev/null
++++ b/SDK/cpu/br35/ui_driver/lcd_drive/lcd_spi/lcd_spi_bg02_240x240.c
+@@ -0,0 +1,226 @@
++#include "app_config.h"
++#include "system/includes.h"
++#include "ui/lcd/lcd_drive.h"
++#include "ui/lcd/lcd_conf.h"
++
++#if defined(TCFG_LCD_SPI_BG02_ENABLE) && TCFG_LCD_SPI_BG02_ENABLE
++
++/* Panel register configuration recovered from V35922 and documented in
++ * docs/bg02-hardware.md. Both controllers share the same four-wire RGB565
++ * interface. They differ in ID, initialisation and the XL9853 row offset. */
++
++static const u8 st7789p3_commands[] ALIGNED(4) = {
++    _BEGIN_, 0x11, _END_,
++    _BEGIN_, REGFLAG_DELAY, 120, _END_,
++    _BEGIN_, 0x36, 0x00, _END_,
++    _BEGIN_, 0x3A, 0x05, _END_,
++    _BEGIN_, 0xE7, 0x10, _END_,
++    _BEGIN_, 0xB2, 0x1E, 0x1F, 0x00, 0x33, 0x33, _END_,
++    _BEGIN_, 0xB7, 0x66, _END_,
++    _BEGIN_, 0xBB, 0x25, _END_,
++    _BEGIN_, 0xC0, 0x2C, _END_,
++    _BEGIN_, 0xC2, 0x01, _END_,
++    _BEGIN_, 0xC3, 0x11, _END_,
++    _BEGIN_, 0xC4, 0x20, _END_,
++    _BEGIN_, 0xC6, 0x13, _END_,
++    _BEGIN_, 0xD0, 0xA7, _END_,
++    _BEGIN_, REGFLAG_DELAY, 1, _END_,
++    _BEGIN_, 0xD0, 0xA4, 0xA1, _END_,
++    _BEGIN_, 0xD6, 0xA1, _END_,
++    _BEGIN_, 0xE0, 0xF0, 0x08, 0x0C, 0x0B, 0x0A, 0x26, 0x31, 0x43, 0x48, 0x39, 0x15, 0x15, 0x31, 0x37, _END_,
++    _BEGIN_, 0xE1, 0xF0, 0x04, 0x0A, 0x08, 0x08, 0x23, 0x31, 0x32, 0x47, 0x3B, 0x16, 0x16, 0x2E, 0x35, _END_,
++    _BEGIN_, 0xE4, 0x1D, 0x00, 0x00, _END_,
++    _BEGIN_, 0x35, 0x00, _END_,
++    _BEGIN_, 0x44, 0x00, _END_,
++    _BEGIN_, 0x21, _END_,
++    _BEGIN_, 0x29, _END_,
++    _BEGIN_, 0x2A, 0x00, 0x00, 0x00, 0xEF, _END_,
++    _BEGIN_, 0x2B, 0x00, 0x00, 0x00, 0xEF, _END_,
++    _BEGIN_, 0x2C, _END_,
++    _BEGIN_, REGFLAG_DELAY, 1, _END_,
++};
++
++static const u8 xl9853_commands[] ALIGNED(4) = {
++    _BEGIN_, REGFLAG_DELAY, 10, _END_,
++    _BEGIN_, 0xDF, 0x98, 0x53, _END_,
++    _BEGIN_, 0xDE, 0x00, _END_,
++    _BEGIN_, 0xB2, 0x27, _END_,
++    _BEGIN_, 0xB7, 0x00, 0x41, 0x00, 0x69, _END_,
++    _BEGIN_, 0xBB, 0x1C, 0x2F, 0x56, 0x72, 0x73, 0xF0, _END_,
++    _BEGIN_, 0xC0, 0x26, 0xA6, _END_,
++    _BEGIN_, 0xC1, 0x12, _END_,
++    _BEGIN_, 0xC3, 0x7D, 0x08, 0x0A, 0x0C, 0xC4, 0x73, 0x22, 0x77, _END_,
++    _BEGIN_, 0xC4, 0x00, 0x10, 0xA0, 0x79, 0x0E, 0x0A, 0x16, 0x79, 0x0E, 0x0A, 0x16, 0x82, _END_,
++    _BEGIN_, 0xC8, 0x3A, 0x35, 0x31, 0x32, 0x37, 0x3F, 0x3D, 0x3E, 0x3B, 0x37, 0x32,
++        0x1F, 0x19, 0x11, 0x07, 0x00, 0x3A, 0x35, 0x31, 0x32, 0x37, 0x3F, 0x3D, 0x3E, 0x3B, 0x37, 0x32, 0x1F, 0x19, 0x11, 0x07, 0x00, _END_,
++    _BEGIN_, 0xD0, 0x04, 0x04, 0x6C, 0x1C, 0x03, _END_,
++    _BEGIN_, 0xD7, 0x00, 0x30, _END_,
++    _BEGIN_, 0xE6, 0x10, _END_,
++    _BEGIN_, 0xDE, 0x01, _END_,
++    _BEGIN_, 0xBB, 0x04, _END_,
++    _BEGIN_, 0xD7, 0x12, _END_,
++    _BEGIN_, 0xB7, 0x03, 0x13, 0xE5, 0x38, 0x38, _END_,
++    _BEGIN_, 0xC1, 0x14, 0x15, 0xC0, _END_,
++    _BEGIN_, 0xC2, 0x06, 0x3A, _END_,
++    _BEGIN_, 0xC4, 0x72, 0x12, _END_,
++    _BEGIN_, 0xBE, 0x00, _END_,
++    _BEGIN_, 0xDE, 0x02, _END_,
++    _BEGIN_, 0xE5, 0x00, 0x02, 0x00, _END_,
++    _BEGIN_, 0xE5, 0x01, 0x02, 0x00, _END_,
++    _BEGIN_, 0xDE, 0x00, _END_,
++    _BEGIN_, 0x35, _END_,
++    _BEGIN_, 0x36, 0x00, _END_,
++    _BEGIN_, 0x3A, 0x05, _END_,
++    _BEGIN_, 0x2A, 0x00, 0x00, 0x00, 0xEF, _END_,
++    _BEGIN_, 0x2B, 0x00, 0x28, 0x01, 0x17, _END_,
++    _BEGIN_, 0x11, _END_,
++    _BEGIN_, REGFLAG_DELAY, 140, _END_,
++    _BEGIN_, 0xDE, 0x02, _END_,
++    _BEGIN_, 0xE5, 0x00, 0x02, 0x00, _END_,
++    _BEGIN_, 0xDE, 0x00, _END_,
++    _BEGIN_, 0x29, _END_,
++    _BEGIN_, REGFLAG_DELAY, 10, _END_,
++};
++
++volatile u32 g_bg02_lcd_id;
++
++static u32 bg02_read_id(void)
++{
++    u8 id[3] = {0};
++    lcd_read_cmd(0xDA, &id[0], 1);
++    lcd_read_cmd(0xDB, &id[1], 1);
++    lcd_read_cmd(0xDC, &id[2], 1);
++    g_bg02_lcd_id = ((u32)id[0] << 16) | ((u32)id[1] << 8) | id[2];
++    return g_bg02_lcd_id;
++}
++
++static void bg02_delay_2ms(int count)
++{
++    if (count * 2 > 10) {
++        os_time_dly((count * 2 + 9) / 10);
++    } else {
++        mdelay(count * 2);
++    }
++}
++
++static void st7789p3_reset(void)
++{
++    /* The factory touch reset drives PC3 high, low, then high, with
++     * 10 ms delays. Allow the LCD its longer post-reset settling time. */
++    gpio_set_mode(IO_PORT_SPILT(IO_PORTA_05), PORT_INPUT_PULLUP_10K);
++    gpio_set_mode(IO_PORT_SPILT(IO_PORTA_06), PORT_INPUT_PULLUP_10K);
++    gpio_set_mode(IO_PORT_SPILT(TCFG_LCD_PIN_RESET), PORT_OUTPUT_HIGH);
++    bg02_delay_2ms(5);
++    gpio_set_mode(IO_PORT_SPILT(TCFG_LCD_PIN_RESET), PORT_OUTPUT_LOW);
++    bg02_delay_2ms(5);
++    gpio_set_mode(IO_PORT_SPILT(TCFG_LCD_PIN_RESET), PORT_OUTPUT_HIGH);
++    bg02_delay_2ms(60);
++}
++
++static void xl9853_reset(void)
++{
++    bg02_delay_2ms(25);
++    bg02_delay_2ms(25);
++    bg02_delay_2ms(60);
++}
++
++static void bg02_enter_sleep(void)
++{
++    lcd_write_cmd(0x28, NULL, 0);
++    bg02_delay_2ms(60);
++    lcd_write_cmd(0x10, NULL, 0);
++    bg02_delay_2ms(60);
++}
++
++static void bg02_exit_sleep(void)
++{
++    lcd_write_cmd(0x11, NULL, 0);
++    bg02_delay_2ms(5);
++    lcd_write_cmd(0x29, NULL, 0);
++}
++
++/* The stock descriptors use the same display timing and buffer
++ * dimensions. The XL9853 is a 240x320 controller with a centred
++ * 240-line visible window, hence scr_y = 40. */
++
++static struct dbi_param st7789p3_params = {
++    .scr_x = 0,
++    .scr_y = 0,
++    .scr_w = LCD_WIDTH,
++    .scr_h = LCD_HEIGHT,
++    .lcd_width = LCD_WIDTH,
++    .lcd_height = LCD_HEIGHT,
++    .lcd_type = LCD_TYPE_SPI,
++    .buffer_num = 2,
++    .buffer_size = LCD_WIDTH * 20 * 2,
++    .in_width = LCD_WIDTH,
++    .in_height = LCD_HEIGHT,
++    .in_format = OUTPUT_FORMAT_RGB565,
++    .fps = 60,
++    .spi = {
++        .spi_mode = SPI_IF_MODE(SPI_4WIRE_RGB565_1T8B),
++        .pixel_type = PIXEL_TYPE(SPI_4WIRE_RGB565_1T8B),
++        .out_format = OUT_FORMAT(SPI_4WIRE_RGB565_1T8B),
++        .spi_dat_mode = SPI_MODE_UNIDIR,
++        .dc_pin_select = DC_PIN_SEL_PA9,
++        .cs_pin_select = CS_PIN_SEL_PA7,
++        .read_pin_select = READ_PIN_SEL_PA8,
++    },
++    .debug_mode_color = 0x0000ff,
++};
++
++REGISTER_LCD_DEVICE(bg02_st7789p3) = {
++    .logo = "st7789p3",
++    .row_addr_align = 1,
++    .column_addr_align = 1,
++    .lcd_cmd = (void *)st7789p3_commands,
++    .cmd_cnt = sizeof(st7789p3_commands),
++    .param = &st7789p3_params,
++    .reset = st7789p3_reset,
++    .entersleep = bg02_enter_sleep,
++    .exitsleep = bg02_exit_sleep,
++    .read_id = bg02_read_id,
++    .lcd_id = 0x8181B3,
++};
++
++static struct dbi_param xl9853_params = {
++    .scr_x = 0,
++    .scr_y = 40,
++    .scr_w = LCD_WIDTH,
++    .scr_h = LCD_HEIGHT,
++    .lcd_width = LCD_WIDTH,
++    .lcd_height = LCD_HEIGHT,
++    .lcd_type = LCD_TYPE_SPI,
++    .buffer_num = 2,
++    .buffer_size = LCD_WIDTH * 20 * 2,
++    .in_width = LCD_WIDTH,
++    .in_height = LCD_HEIGHT,
++    .in_format = OUTPUT_FORMAT_RGB565,
++    .fps = 60,
++    .spi = {
++        .spi_mode = SPI_IF_MODE(SPI_4WIRE_RGB565_1T8B),
++        .pixel_type = PIXEL_TYPE(SPI_4WIRE_RGB565_1T8B),
++        .out_format = OUT_FORMAT(SPI_4WIRE_RGB565_1T8B),
++        .spi_dat_mode = SPI_MODE_UNIDIR,
++        .dc_pin_select = DC_PIN_SEL_PA9,
++        .cs_pin_select = CS_PIN_SEL_PA7,
++        .read_pin_select = READ_PIN_SEL_PA8,
++    },
++    .debug_mode_color = 0x0000ff,
++};
++
++REGISTER_LCD_DEVICE(bg02_xl9853) = {
++    .logo = "xl9853",
++    .row_addr_align = 1,
++    .column_addr_align = 1,
++    .lcd_cmd = (void *)xl9853_commands,
++    .cmd_cnt = sizeof(xl9853_commands),
++    .param = &xl9853_params,
++    .reset = xl9853_reset,
++    .entersleep = bg02_enter_sleep,
++    .exitsleep = bg02_exit_sleep,
++    .read_id = bg02_read_id,
++    .lcd_id = 0x985300,
++};
++
++#endif
 diff --git a/SDK/tools/check_custom_fw.py b/SDK/tools/check_custom_fw.py
 new file mode 100644
 index 0000000..eed8d99
