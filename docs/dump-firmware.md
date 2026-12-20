@@ -5,6 +5,11 @@ firmware — and how to put it back, either **wired over USB-ISP** (no OTA at al
 path) or **over BLE** as the [custom → OEM](ota-howto.md#4-custom--oem-restore-the-stock-firmware)
 restore leg.
 
+For a BG02 with a **2 MiB** flash, see the tested
+[Pico W acquisition procedure](../tools/pi-pico-jl-dongle/br35-transporter/README.md)
+and [BG02 hardware research](bg02-hardware.md). The E87/DG01-specific 4 MiB
+addresses in this guide differ from the BG02 factory layout.
+
 > Applies to both units; on the DG01 use `firmware/oem_DG01.bin` and chipkey `0xB165`.
 
 All of it is the *only* part of the whole flow that is **not over BLE**: it needs physical access

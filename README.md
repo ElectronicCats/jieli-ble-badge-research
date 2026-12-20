@@ -78,8 +78,10 @@ image; the toolchain is described in [docs/ota-howto.md](docs/ota-howto.md#4-cus
   `qix cleanup` / `QIX_CONNECT_VIA_DBUS=1` steps are BlueZ workarounds that macOS and Windows
   neither need nor have.
 
-**To build from source:** **Linux x86-64 only** — the JieLi toolchain and post-build tools are
-Linux ELF binaries. Also ~3 GB free disk and `ulimit -n` ≥ 65536. Full list in
+**To build from source:** The automated build workflow uses Linux x86-64 and
+the JieLi Linux toolchain and post-build tools. Also allow ~3 GB free disk and
+`ulimit -n` ≥ 65536. A manual Windows build and offline packaging workflow
+has also been tested for [BG02](docs/bg02-hardware.md#windows-build). Full list in
 [docs/build-badge-firmware.md](docs/build-badge-firmware.md#1-prerequisites).
 
 ## Before you flash
@@ -99,8 +101,7 @@ fail *silently*:
   badge back over USB-ISP, and the **custom → OEM** restore needs your stock image too — no OEM
   firmware is distributed here. How to dump and write it back in
   [docs/dump-firmware.md](docs/dump-firmware.md) — wired / UBOOT, the only non-BLE step (the
-  DIY dongle for it, [`tools/pi-pico-jl-dongle`](tools/pi-pico-jl-dongle), is still a
-  prototype).
+  [Pico W reader](tools/pi-pico-jl-dongle/br35-transporter) has been tested on BG02).
 
 ## Quick start
 
@@ -132,12 +133,13 @@ fail *silently*:
   scripts/setup-badge-build.sh                  # once: toolchain + SDK + patch + post-build tools + chipkey
   scripts/build-badge-fw.sh --ota               # each build: app.bin + a flashable BLE-OTA .ufw
   scripts/build-badge-fw.sh --board dg01 --ota  # …for the DG01 wristband instead
+  scripts/build-badge-fw.sh --board bg02 --ota --stock-dump /path/to/private/bg02-read1.bin
   ```
-  `--board` picks the target hardware: **`e87`** (default, the DragonJAR badge — ST77916 panel,
-  AXS5106L touch, 2 buttons) or **`dg01`** (the wristband — `badge2_360` panel, CST816D touch,
-  1 button), and packages the image for that unit's OTA protocol. The two are *not*
-  interchangeable; see
-  [Two boards](docs/build-badge-firmware.md#two-boards-e87-and-dg01).
+  Choose the target for your hardware. The [E87 and DG01](docs/build-badge-firmware.md#two-boards-e87-and-dg01)
+  use different panels, controls and update protocols. The experimental
+  [BG02 / LJ733_MB_V1.5](docs/bg02-hardware.md) has a 2 MiB flash layout
+  and requires a private factory backup for packaging. Its guide covers
+  Pico W recovery, the first wireless install and repeat BLE updates.
   The custom firmware lives as a patch ([`patches/badge/badge-menu.patch`](patches/badge)) on top
   of the vanilla JieLi SDK, which is the git submodule at
   `tools/community-re/jieli-sdks/e_badge_707_sdk_200` (pinned at the vanilla `main` commit and
@@ -185,6 +187,7 @@ research tools plus an on-device UI driven entirely from the badge. Its features
 | [build-badge-firmware.md](docs/build-badge-firmware.md) | **Build the custom firmware from source** — prerequisites, provenance of every downloaded piece, troubleshooting |
 | [ota-howto.md](docs/ota-howto.md) | **Flash it over BLE** — preflight, `OEM → custom`, `custom → custom`, `custom → OEM`, protocol details |
 | [dump-firmware.md](docs/dump-firmware.md) | **Dump your stock firmware** (wired / UBOOT) and **write it back** — over USB-ISP (no OTA) or as the `custom → OEM` BLE restore |
+| [bg02-hardware.md](docs/bg02-hardware.md) | BG02 / LJ733_MB_V1.5 research, verified 2 MiB flash acquisition and wired recovery, factory geometry, LCD and input configuration |
 | [lock-image.md](docs/lock-image.md) | Update the lock-screen wallpaper over BLE, no reflash |
 | [jieli-sdk-build.md](docs/jieli-sdk-build.md) | The older wine + docker flow for the **vanilla** SDK |
 | [build-m1-firmware.md](docs/build-m1-firmware.md) | The **M1** variant build (a different JieLi target tracked in this repo) |
@@ -215,7 +218,7 @@ research tools plus an on-device UI driven entirely from the badge. Its features
 | [**jl-flash-decrypt**](tools/jl-flash-decrypt) | Decrypt / re-encrypt the SFC-scrambled CODE region of a BR35 flash dump. | active |
 | [**chipkey**](tools/chipkey) | Device chipkey blob + format docs. ⚠ see the [security note](#security-note--device-chipkey). | reference |
 | [**blimit-re**](tools/blimit-re) | Decrypt `blimit.bin` (144-byte LFSR cipher). | experimental |
-| [**pi-pico-jl-dongle**](tools/pi-pico-jl-dongle) | DIY USB-ISP recovery dongle (Raspberry Pi Pico). Incomplete — most phases pending. | prototype |
+| [**pi-pico-jl-dongle**](tools/pi-pico-jl-dongle) | DIY USB-ISP experiments, with a [Pico W BR35 reader and recovery tool](tools/pi-pico-jl-dongle/br35-transporter) tested on BG02. | active (BG02 acquisition and recovery) |
 | [**yunthinker-scrape**](tools/yunthinker-scrape) | Idempotent crawler for public JieLi datasheet PDFs. | reference |
 
 ## Glossary

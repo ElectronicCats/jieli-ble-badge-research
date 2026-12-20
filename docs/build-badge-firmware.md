@@ -23,6 +23,14 @@ scripts/build-badge-fw.sh --ota               # E87 badge  (default board)
 scripts/build-badge-fw.sh --board dg01 --ota  # DG01 wristband
 ```
 
+BG02 / LJ733_MB_V1.5 is an experimental 240 × 240, 2 MiB target. Its
+[hardware and Windows build notes](bg02-hardware.md) document the tested
+wired acquisition and recovery procedure. `scripts/build-badge-fw.sh
+--board bg02 --ota --stock-dump /path/to/private/bg02-read1.bin` produces a
+factory-geometry-checked RCSP image. A Windows build installed successfully
+over BLE on one restored V35922 badge. Review the
+[OTA trial and limitations](bg02-hardware.md#windows-ota-trial) first.
+
 First run is dominated by the 1.1 GB SDK clone — a few minutes on a good link to JieLi's CN
 infrastructure, considerably longer on a bad one. After that: **~90 s** for a clean rebuild,
 **~5 s** incremental (measured on this repo's reference build).
