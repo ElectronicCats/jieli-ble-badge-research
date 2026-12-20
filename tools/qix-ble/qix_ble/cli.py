@@ -1702,9 +1702,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("mac")
     sp.add_argument("ufw", help="path al update.ufw (RCSP/JieLi, no Qix wrapper)")
     sp.add_argument("--check-app", action="store_true",
-                    help="require GetTargetInfo attr 9 to confirm normal app mode before E1 (BG02)")
+                    help="require normal app mode before E1 (does not check board or firmware compatibility)")
     sp.add_argument("--probe-only", action="store_true",
-                    help="stop after E1+E2, before sending firmware blocks (0 if accepted, 3 if refused)")
+                    help="stop after E1/E2 without sending blocks. E2 may start loader preparation")
     sp.add_argument("--no-auth", action="store_true",
                     help="skip the JieLi handshake (only if firmware built with BT_CONNECTION_VERIFY=1)")
     sp.add_argument("--json", action="store_true")

@@ -27,8 +27,8 @@ The "mark" data for E2 is read straight out of the .ufw at the [offset,len] the 
 returns in E1 — we never need to know the UFW internals, the device tells us where to look.
 
 Flow:
-  probe():  E1 → E2 → stop (ZERO flash write — safe validation that the device accepts
-            the file: auth OK, version/authkey/crc parsed, can_update reported).
+  probe(): stop after E1/E2 without sending firmware blocks. Some single-bank
+           targets start preparing a loader as soon as they accept E2.
   flash():  E1 → E2 → E3 → (device-driven E5/E8 loop, phone serves .ufw) → E6 → E7.
 """
 from __future__ import annotations
@@ -225,8 +225,9 @@ class RcspOtaUpdater:
 
     # ── public API ───────────────────────────────────────────────────────────
     def probe(self, ufw: bytes, timeout: float = 8.0) -> ProbeResult:
-        """E1 + E2 only. ZERO flash write. Validates that the device accepts the
-        file (auth passed, the mark block parsed, version/authkey/crc checked)."""
+        """Query eligibility. An E2 acceptance does not validate the image.
+        The target can start update preparation before the host disconnects.
+        """
         t0 = time.monotonic()
         offset, length = self._e1_get_offset(timeout)
         mark = self._read_mark(ufw, offset, length)
