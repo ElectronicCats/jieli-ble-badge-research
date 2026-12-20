@@ -1,0 +1,48 @@
+"""Exercise recovery checks without a serial device or OEM image."""
+
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import Mock, call
+
+from recover import FLASH_SIZE, SECTOR, program_sectors, verified_backup
+
+
+class RecoveryTests(unittest.TestCase):
+    def test_backup_requires_two_complete_identical_reads(self):
+        with TemporaryDirectory() as tmp:
+            first = Path(tmp) / "bg02-read1.bin"
+            second = Path(tmp) / "bg02-read2.bin"
+            for size in (SECTOR, FLASH_SIZE):
+                first.write_bytes(bytes(size))
+                second.write_bytes(bytes(SECTOR))
+                with self.assertRaises(RuntimeError):
+                    verified_backup(Path(tmp))
+            second.write_bytes(bytes(FLASH_SIZE))
+            self.assertEqual(verified_backup(Path(tmp)), bytes(FLASH_SIZE))
+
+    def test_short_read_cannot_trigger_writes(self):
+        write = Mock()
+        for lengths in ((FLASH_SIZE, SECTOR), (SECTOR, FLASH_SIZE)):
+            with self.assertRaises(ValueError):
+                program_sectors(None, bytes(lengths[0]), bytes(lengths[1]), write, Mock())
+        write.assert_not_called()
+
+    def test_only_changed_sectors_and_header_last(self):
+        current = bytearray(FLASH_SIZE)
+        current[0] = current[2 * SECTOR] = 1
+        write = Mock(return_value="OK")
+        program_sectors(None, current, bytes(FLASH_SIZE), write, Mock())
+        self.assertEqual(write.call_args_list, [
+            call(None, 2 * SECTOR, bytes(SECTOR)),
+            call(None, 0, bytes(SECTOR)),
+        ])
+
+    def test_lost_ack_reads_back_before_retry(self):
+        current = bytearray(FLASH_SIZE)
+        current[SECTOR] = 1
+        write = Mock(return_value="timeout")
+        read = Mock(return_value=bytes(SECTOR))
+        program_sectors(None, current, bytes(FLASH_SIZE), write, read)
+        write.assert_called_once()
+        read.assert_called_once_with(None, SECTOR, SECTOR, progress=False)

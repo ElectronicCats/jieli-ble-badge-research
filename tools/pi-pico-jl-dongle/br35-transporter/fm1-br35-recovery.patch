@@ -1,0 +1,187 @@
+--- a/src/jieli_uboot.c
++++ b/src/jieli_uboot.c
+@@ -19,6 +19,8 @@
+ #define CMD_JUMP 0xFB08
+ // LoaderV2
+ #define CMD_READ_FLASH 0xFD05
++#define CMD_ERASE_SECTOR 0xFB01
++#define CMD_WRITE_FLASH 0xFB04
+ #define CMD_READ_KEY 0xFC09
+ #define CMD_GET_ONLINE_DEVICE 0xFC0A
+ #define CMD_GET_USB_BUFF_SIZE 0xFC14
+@@ -210,6 +212,54 @@
+ }
+ 
+ 
++bool jl_flash_write_sector(uint32_t addr, const uint8_t *data) {
++    if (addr >= JL_FLASH_SIZE || (addr % JL_SECTOR_SIZE)) {
++        dlog("JL: unaligned or out-of-range sector write refused");
++        return false;
++    }
++    jl_info_t info;
++    if (!jl_info(&info) || info.chip_key != 0xB165 ||
++        info.dev_type != 3 || info.flash_id != 0x856015) {
++        dlog("JL: recovery target identity mismatch");
++        return false;
++    }
++
++    uint8_t args[9];
++    put_be32(args, addr);
++    if (!cmd_exec(CMD_ERASE_SECTOR, args, 4)) {
++        dlog("JL: erase %06lX failed", (unsigned long)addr);
++        return false;
++    }
++
++    for (uint32_t off = 0; off < JL_SECTOR_SIZE; off += JL_IO_SIZE) {
++        memcpy(block, &data[off], JL_IO_SIZE);
++        put_be32(args, addr + off);
++        args[4] = (uint8_t)(JL_IO_SIZE >> 8);
++        args[5] = (uint8_t)JL_IO_SIZE;
++        args[6] = 0x00;
++        uint16_t crc = jl_crc16(block, JL_IO_SIZE, 0);
++        args[7] = (uint8_t)crc;          // LE
++        args[8] = (uint8_t)(crc >> 8);
++
++        uint8_t cdb[16];
++        make_cdb(cdb, CMD_WRITE_FLASH, args, sizeof(args));
++        last_cmd_us = time_us_64();
++        if (!fm1_host_bot(cdb, 16, false, block, JL_IO_SIZE, NULL)) {
++            dlog("JL: write %06lX failed", (unsigned long)(addr + off));
++            return false;
++        }
++    }
++
++    for (uint32_t off = 0; off < JL_SECTOR_SIZE; off += JL_IO_SIZE) {
++        if (!jl_flash_read(addr + off, JL_IO_SIZE, block)) return false;
++        if (memcmp(block, &data[off], JL_IO_SIZE) != 0) {
++            dlog("JL: verify %06lX failed", (unsigned long)(addr + off));
++            return false;
++        }
++    }
++    return true;
++}
++
+ bool jl_run_app(void) {
+     if (!loader_running) return false;
+     uint8_t args[4];
+--- a/src/jieli_uboot.h
++++ b/src/jieli_uboot.h
+@@ -6,6 +6,7 @@
+ // BR35 UBOOT1.00 and LoaderV2. Flash reads only.
+ #define JL_FLASH_SIZE (2u * 1024u * 1024u)
+ #define JL_IO_SIZE 512          // loader upload and flash write chunk
++#define JL_SECTOR_SIZE 4096
+ #define JL_READ_MAX 4096        // largest READ_FLASH we issue (see jl_read_chunk)
+ 
+ typedef struct {
+@@ -39,6 +40,7 @@
+ 
+ // LoaderV2 RUN_APP: leave UBOOT and boot the installed firmware. No write.
+ bool jl_run_app(void);
++bool jl_flash_write_sector(uint32_t addr, const uint8_t *data);
+ 
+ // Sends a harmless GET_ONLINE_DEVICE if the loader has been idle for 1 s.
+ // The loader resets the chip after ~3 s without a command.
+--- a/src/main.c
++++ b/src/main.c
+@@ -41,7 +41,7 @@
+     }
+     sleep_ms(200);
+ 
+-    printf("\nBG02 BR35 read-only transporter\n");
++    printf("\nBG02 BR35 recovery transporter\n");
+ #if FM1T_BOARD_DEBUGPROBE
+     printf("Debug Probe: D+=GP4 (UART TX, orange) D-=GP6 (UART RX, yellow), PIO host on PIO1\n");
+ #else
+--- a/src/transporter_proto.c
++++ b/src/transporter_proto.c
+@@ -20,6 +20,9 @@
+ // core 0 -> core 1: one request line at a time.
+ static char rx_line[LINE_MAX];
+ static unsigned rx_len;
++static uint8_t __attribute__((aligned(4))) sector[JL_SECTOR_SIZE];
++static unsigned sector_fill, rx_expect;
++static bool rx_binary;
+ static char req[LINE_MAX];
+ static volatile bool req_pending;
+ 
+@@ -36,6 +39,19 @@
+ 
+ void fm1_proto_rx(const char *buf, unsigned len) {
+     for (unsigned i = 0; i < len; i++) {
++        if (rx_binary) {
++            unsigned n = len - i;
++            if (n > rx_expect - sector_fill) n = rx_expect - sector_fill;
++            memcpy(&sector[sector_fill], &buf[i], n);
++            sector_fill += n;
++            i += n - 1;
++            if (sector_fill == rx_expect) {
++                rx_binary = false;
++                __dmb();
++                req_pending = true;     // req already holds the wsec line
++            }
++            continue;
++        }
+         char c = buf[i];
+         if (c == '\r') continue;
+         if (c != '\n') {
+@@ -60,6 +76,13 @@
+         }
+         if (req_pending) continue;      // one request at a time; drop extras
+         memcpy(req, rx_line, sizeof(req));
++        if (!strncmp(rx_line, "wsec ", 5)) {
++            sector_fill = 0;
++            rx_expect = JL_SECTOR_SIZE;
++            rx_binary = true;           // the request fires once 4 KiB arrived
++            continue;
++        }
++
+         __dmb();
+         req_pending = true;
+     }
+@@ -133,6 +156,21 @@
+     return ~crc;
+ }
+ 
++// wsec <addr> <crc32>: write one 4 KiB sector (payload already received).
++static void do_write_sector(uint32_t addr, uint32_t crc) {
++    uint32_t got = crc32_update(0, sector, JL_SECTOR_SIZE);
++    if (got != crc) {
++        tx_line("ERR crc %08lX", (unsigned long)got);
++        return;
++    }
++    if (addr >= JL_FLASH_SIZE || (addr % JL_SECTOR_SIZE)) {
++        tx_line("ERR range");
++        return;
++    }
++    dlog("PROTO: write sector %06lX", (unsigned long)addr);
++    tx_line(jl_flash_write_sector(addr, sector) ? "OK" : "ERR write");
++}
++
+ static void do_read(uint32_t addr, uint32_t len) {
+     if (len == 0 || addr >= JL_FLASH_SIZE || len > JL_FLASH_SIZE - addr) {
+         tx_line("ERR range");
+@@ -225,6 +263,12 @@
+         }
+     } else if (!strcmp(argv[0], "runapp")) {
+         tx_line(jl_run_app() ? "OK" : "ERR no-loader");
++    } else if (!strcmp(argv[0], "wsec") && argc == 3) {
++        if (!fm1_host_uboot_ready()) {
++            tx_line("ERR no-uboot");
++        } else {
++            do_write_sector(strtoul(argv[1], NULL, 0), strtoul(argv[2], NULL, 16));
++        }
+     } else {
+         tx_line("ERR unknown");
+     }
+--- a/src/usb_device.c
++++ b/src/usb_device.c
+@@ -53,7 +53,7 @@
+ 
+ static const char *const desc_str[STR_COUNT] = {
+     [STR_MANUF] = "kurogedelic",
+-    [STR_PRODUCT] = "BG02 BR35 Transporter",
++    [STR_PRODUCT] = "BG02 BR35 Recovery",
+     [STR_SERIAL] = serial_str,
+     [STR_CDC0] = "BG02 console",
+     [STR_CDC1] = "BG02 data",
