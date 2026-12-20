@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Assert that a packed DG01 image declares the unit's real flash geometry.
+"""Assert that a packed DG01 or BG02 image declares its real flash geometry.
 
 The RCSP update loader reconciles the image's area table against the device's own
 compiled table; a mismatch makes pass 2 write NOTHING and still report success
@@ -9,9 +9,9 @@ compiled table; a mismatch makes pass 2 write NOTHING and still report success
 CODE from 0xF7000 to 0xF8000 and breaks the match with no visible error. Hence this
 check runs on every --board dg01 --ota build.
 
-    check_dg01_geometry.py <flash.bin | jl_isd.bin>   [chipkey_hex]
+    check_dg01_geometry.py <flash.bin | jl_isd.bin> [chipkey_hex] [--board dg01|bg02]
 """
-import struct, sys
+import argparse, struct, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools" / "ufw-repack"))
 from jltech.cipher import jl_enc_cipher, jl_sfc_cipher
@@ -29,11 +29,21 @@ EXPECT = {
     # child of the EXT_RESERVED directory, grafted on by scripts/fix_area_table.py
     "RESFS": (0x1F7000, 0x204000),
 }
+BG02_EXPECT = {
+    "PRCT": (0x000000, 0x0F9000),
+    "VM":   (0x0F9000, 0x00B000),
+    "MODE": (0x104000, 0x089000),
+    "EXIF": (0x1FD000, 0x001000),
+    "BTIF": (0x1FE000, 0x001000),
+    "RESFS": (0x18D000, 0x06E000),
+}
 EXPECT_APP_DIR_HEAD = 0x1000
 
 
 def _unpack(b32):
     hcrc, dcrc, eoff, esize, fl, rsv, idx, nm, tag = struct.unpack_from(ENT, b32, 0)
+    if jl_crc16(b32[2:]) != hcrc:
+        raise ValueError("JLFS entry header CRC mismatch")
     return dict(eoff=eoff, esize=esize, fl=fl, rsv=rsv, idx=idx,
                 name=nm.split(b"\0")[0].decode("ascii", "replace"))
 
@@ -81,15 +91,18 @@ def _flash_bin_from_ufw(raw: bytes):
         p = x(raw[0x40 + i * 0x50:0x40 + (i + 1) * 0x50])
         _t, _i, _d, _w, off, sz, _s2, _w2, nm = struct.unpack_from("<HHHHIII44s16s", p, 0)
         member = nm.split(b"\0")[0]
-        if member == b"RESFS" and not ALLOW_RESFS_MEMBER:
+        # Reserved zone names live at entry byte 36. The filename at byte
+        # 64 can be "RESFS.bin" or another name entirely (add_reserved_member.py).
+        zone = p[36:48].split(b"\0")[0] if _t == 0x32 else b""
+        if b"RESFS" in (member, zone) and not ALLOW_RESFS_MEMBER:
             # A type-0x32 member whose name matches a reserved area makes the loader take
             # the other branch of erase_reserve_area_by_erase_flag(): erase the whole area
             # and download the member into it. That is the supported way to RESTORE a
             # reserved region over the air -- but in a custom-firmware build it would be an
             # accident, and a 2 MB wipe of the unit's resources. Deliberate restore images
             # pass --allow-resfs-member.
-            raise RuntimeError("the .ufw carries a member named RESFS -- the loader would "
-                               "erase and rewrite the whole 0x204000 resource partition. "
+            raise RuntimeError("the .ufw carries a RESFS payload -- the loader would "
+                               "erase and rewrite the whole resource partition. "
                                "Pass --allow-resfs-member if that is intended (a restore "
                                "image); otherwise this is a packaging bug")
         if member == b"flash.bin":
@@ -97,7 +110,8 @@ def _flash_bin_from_ufw(raw: bytes):
     return found
 
 
-def main(path: str, chipkey: int = 0xB165) -> int:
+def main(path: str, chipkey: int = 0xB165, board: str = "dg01") -> int:
+    expected = BG02_EXPECT if board == "bg02" else EXPECT
     raw = bytearray(Path(path).read_bytes())
     inner = _flash_bin_from_ufw(bytes(raw))
     if inner is not None:
@@ -149,38 +163,44 @@ def main(path: str, chipkey: int = 0xB165) -> int:
             bad.append(f"RESFS attr=0x{a:02X} != 0x{RESFS_EXPECT_ATTR:02X}")
         if r != RESFS_EXPECT_RES:
             bad.append(f"RESFS res=0x{r:02X} != 0x{RESFS_EXPECT_RES:02X} -- OPT {r & 3}. "
-                       f"OPT 0 makes the loader ERASE all 0x204000 of the resource partition")
+                       f"OPT 0 makes the loader ERASE all 0x{expected['RESFS'][1]:x} of the resource partition")
     if app_dir != EXPECT_APP_DIR_HEAD:
         bad.append(f"app_dir_head 0x{app_dir:x} != 0x{EXPECT_APP_DIR_HEAD:x} "
                    f"(is -ex_api_bin still being passed?)")
-    for name, (a, l) in EXPECT.items():
+    for name, (a, l) in expected.items():
         if name not in got:
             bad.append(f"{name}: MISSING from app_area_head")
         elif got[name] != (a, l):
             ga, gl = got[name]
             bad.append(f"{name}: 0x{ga:06x}/0x{gl:06x} != expected 0x{a:06x}/0x{l:06x}")
 
-    for name in sorted(set(got) | set(EXPECT) | {"app.bin"}):
+    for name in sorted(set(got) | set(expected) | {"app.bin"}):
         if name in got:
             a, l = got[name]
-            mark = "" if name not in EXPECT or got[name] == EXPECT[name] else "   <-- MISMATCH"
+            mark = "" if name not in expected or got[name] == expected[name] else "   <-- MISMATCH"
             print(f"  {name:14s} off=0x{a:08x} len=0x{l:08x}{mark}")
 
     if bad:
-        print("\nDG01 GEOMETRY CHECK FAILED:", file=sys.stderr)
+        print(f"\n{board.upper()} GEOMETRY CHECK FAILED:", file=sys.stderr)
         for b in bad:
             print(f"  - {b}", file=sys.stderr)
         print("\nThe unit's update loader will reject or silently no-op this image.",
               file=sys.stderr)
         return 1
-    print("\nDG01 geometry OK — matches the unit's factory table")
+    print(f"\n{board.upper()} geometry OK — matches the unit's factory table")
     return 0
 
 
 if __name__ == "__main__":
-    argv = [a for a in sys.argv[1:] if a != "--allow-resfs-member"]
-    ALLOW_RESFS_MEMBER = len(argv) != len(sys.argv) - 1
-    if not argv:
-        print(__doc__); raise SystemExit(2)
-    key = int(argv[1], 16) if len(argv) > 1 else 0xB165
-    raise SystemExit(main(argv[0], key))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("image")
+    parser.add_argument("chipkey", nargs="?", default="B165")
+    parser.add_argument("--board", choices=("dg01", "bg02"), default="dg01")
+    parser.add_argument("--allow-resfs-member", action="store_true")
+    args = parser.parse_args()
+    ALLOW_RESFS_MEMBER = args.allow_resfs_member
+    try:
+        raise SystemExit(main(args.image, int(args.chipkey, 16), args.board))
+    except (RuntimeError, ValueError, struct.error) as error:
+        print(f"{args.board.upper()} geometry check failed: {error}", file=sys.stderr)
+        raise SystemExit(1)

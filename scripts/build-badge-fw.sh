@@ -6,12 +6,13 @@
 #
 # Prerequisites: scripts/setup-badge-build.sh (run it once).
 #
-# Two boards are supported, selected with --board (they are NOT interchangeable —
+# Select the board with --board (the images are hardware-specific —
 # different panel, touch controller and buttons):
 #   e87   (default)  E87 / DragonJAR badge  — ST77916 panel, AXS5106L touch, 2 ADKEY.
 #                    OTA image = Qix-wrapped fw-custom, flashed with `qix flash --oem`.
 #   dg01             DG01 wristband         — badge2_360 panel, CST816D touch, 1 button.
 #                    OTA image = vanilla .ufw, flashed with `qix rcsp-flash` (pure RCSP).
+#   bg02             BG02 / LJ733_MB_V1.5   — 240x240 SPI, 2 MiB flash (bring-up).
 #
 # Outputs:
 #   SDK/cpu/br35/tools/app.bin   the raw app image — ALL the BLE OTA path needs
@@ -36,6 +37,7 @@ CHIPKEY_ID=""          # empty = per-board default (see below)
 DO_CLEAN=0
 DO_OTA=0
 OTA_OUT=""
+STOCK_DUMP=""
 MENU=1
 
 log()  { printf '\033[1;36m[build]\033[0m %s\n' "$*"; }
@@ -46,18 +48,22 @@ usage() {
     cat <<EOF
 usage: scripts/build-badge-fw.sh [options]
 
-  --board <b>        target board: e87 (default) or dg01. Switching boards forces
+  --board <b>        target board: e87 (default), dg01, or bg02. Switching boards forces
                      a full rebuild — the flag only changes -D defines, which this
                      SDK's Makefile does not track as a dependency.
   --clean            make clean first (full rebuild, ~4 min instead of ~1)
   --chipkey <id>     chipkey id passed as BADGE_CHIPKEY ("none" to omit).
-                     Default: 9847 for --board e87, b165 for --board dg01.
+                     Default: 9847 for --board e87, b165 for --board dg01 or bg02.
   --ota [PATH]       also package the fresh build as a BLE-OTA image. Default PATH:
                        e87   firmware-builds/custom-fw-ac707n-<utc>.ufw
                              (app.bin spliced into ${OEM_BASE_REL},
                               which is only read, as the OEM-geometry base)
                        dg01  firmware-builds/custom-fw-dg01-<utc>.ufw
                              (SDK/output/update.ufw with the DG01 chipkey injected)
+                       bg02  firmware-builds/custom-fw-bg02-<utc>.ufw
+                             (experimental native RCSP image for V35922)
+  --stock-dump PATH  original raw flash dump used for the RESFS directory.
+                     Required for BG02 OTA packaging.
   --no-menu          build the factory watch app instead of the badge menu
   -h, --help         this message
 EOF
@@ -68,6 +74,7 @@ while [[ $# -gt 0 ]]; do
         --board)   BOARD="${2:?--board needs a value}"; shift 2 ;;
         --clean)   DO_CLEAN=1; shift ;;
         --chipkey) CHIPKEY_ID="${2:?--chipkey needs a value}"; shift 2 ;;
+        --stock-dump) STOCK_DUMP="${2:?--stock-dump needs a path}"; shift 2 ;;
         --no-menu) MENU=0; shift ;;
         --ota)
             DO_OTA=1; shift
@@ -82,10 +89,24 @@ done
 case "${BOARD}" in
     e87)  DEFAULT_CHIPKEY="9847"; OTA_STEM="custom-fw-ac707n" ;;
     dg01) DEFAULT_CHIPKEY="b165"; OTA_STEM="custom-fw-dg01"   ;;
-    *)    fail "unknown --board '${BOARD}' — use e87 or dg01" ;;
+    bg02) DEFAULT_CHIPKEY="b165"; OTA_STEM="custom-fw-bg02"   ;;
+    *)    fail "unknown --board '${BOARD}' — use e87, dg01 or bg02" ;;
 esac
 [[ -n "${CHIPKEY_ID}" ]] || CHIPKEY_ID="${DEFAULT_CHIPKEY}"
 readonly BOARD CHIPKEY_ID OTA_STEM
+
+if [[ -n "$STOCK_DUMP" && "$BOARD" != "bg02" ]]; then
+    fail "--stock-dump is only supported for BG02"
+fi
+if [[ "$BOARD" == "bg02" && "$DO_OTA" == 1 ]]; then
+    if [[ -n "$OTA_OUT" && "$OTA_OUT" -ef "$STOCK_DUMP" ]]; then
+        fail "refusing to overwrite the factory backup"
+    fi
+    [[ -n "${STOCK_DUMP}" && -f "${STOCK_DUMP}" ]] \
+        || fail "BG02 OTA packaging requires --stock-dump PATH to your own 2 MiB backup"
+    python3 "${REPO_ROOT}/scripts/check_dg01_geometry.py" "${STOCK_DUMP}" "${CHIPKEY_ID}" --board bg02 \
+        || fail "the provided stock dump does not match BG02 geometry"
+fi
 
 # --- prerequisites --------------------------------------------------------
 [[ -x /opt/jieli/pi32v2/bin/clang ]] \
@@ -105,7 +126,7 @@ fi
 
 if [[ "${CHIPKEY_ID}" != "none" \
       && ! -f "${SDK_DIR}/cpu/br35/tools/download/watch/chipkey_${CHIPKEY_ID}.bin" ]]; then
-    if [[ "${BOARD}" == "dg01" ]]; then
+    if [[ "${BOARD}" == "dg01" || "${BOARD}" == "bg02" ]]; then
         # isd_download's -key file format carries a CRC we have not reversed, so we
         # cannot synthesize chipkey_b165.bin. It is not needed: isd_download packs
         # with whatever key file it does find (or 0xFFFF), and the --ota step below
@@ -175,7 +196,7 @@ for f in "${SDK_DIR}/output/update.ufw" "${SDK_DIR}/output/jl_isd.fw" "${SDK_DIR
 done
 
 # --- OTA packaging ---------------------------------------------------------
-# The two boards take DIFFERENT OTA paths, so they need differently packaged images:
+# The boards take different OTA paths, so they need differently packaged images:
 #
 #   e87   Qix (FD00, opcode 0xC0) app-only OTA. The OEM uboot performs the CODE
 #         rewrite, so the image must keep it: app.bin is spliced into an OEM-geometry
@@ -183,6 +204,7 @@ done
 #   dg01  pure native RCSP OTA (AE00, E1..E8). The whole vanilla .ufw is transferred,
 #         loader included, so the SDK's own update.ufw IS the image — it only needs
 #         the unit's chipkey (0xB165) in place of whatever isd_download packed.
+#   bg02  native RCSP with a 2 MiB factory layout and bounded staging area.
 if [[ "${DO_OTA}" == 1 ]]; then
     if [[ -z "${OTA_OUT}" ]]; then
         mkdir -p "${REPO_ROOT}/firmware-builds"
@@ -201,7 +223,7 @@ if [[ "${DO_OTA}" == 1 ]]; then
         log "OTA image: ${OTA_OUT} ($(stat -c%s "${OTA_OUT}") bytes)"
         log "flash it:  qix flash <MAC> ${OTA_OUT#"${REPO_ROOT}"/} --oem   (see docs/ota-howto.md)"
         ;;
-    dg01)
+    dg01|bg02)
         native="${SDK_DIR}/output/update.ufw"
         [[ -s "${native}" ]] || fail "SDK/output/update.ufw was not produced — the RCSP OTA
        image is the native .ufw itself. Install the post-build tools with
@@ -216,7 +238,7 @@ if [[ "${DO_OTA}" == 1 ]]; then
         python3 "${REPO_ROOT}/tools/ufw-repack/make_app_only_ufw.py" "${native}" "${apponly}"
         [[ -s "${apponly}" ]] || fail "make_app_only_ufw.py produced no output"
 
-        # 2. Re-key to the DG01's chipkey: rewrite the isd_config.ini blob AND re-scramble
+        # 2. Re-key to the target chipkey: rewrite the isd_config.ini blob AND re-scramble
         #    the app area, or the unit's boot ROM cannot descramble the code it XIPs.
         log "injecting chipkey 0x${CHIPKEY_ID^^} into the app-only .ufw"
         python3 "${REPO_ROOT}/scripts/inject_chipkey.py" \
@@ -227,17 +249,28 @@ if [[ "${DO_OTA}" == 1 ]]; then
         #    last, so RESFS 0x1F7000 after BTIF 0x3FE000 is rejected), so the ini leaves
         #    RESFS undeclared and we graft the factory block on afterwards.
         log "splicing the OEM EXT_RESERVED/RESFS directory into the app-area chain"
+        oem_args=()
+        [[ -n "${STOCK_DUMP}" ]] && oem_args+=(--oem "${STOCK_DUMP}")
         python3 "${REPO_ROOT}/scripts/fix_area_table.py" "${OTA_OUT}" \
-            --chipkey "0x${CHIPKEY_ID}" \
+            --chipkey "0x${CHIPKEY_ID}" "${oem_args[@]}" \
             || fail "fix_area_table.py could not graft EXT_RESERVED — see above."
 
         # 4. Assert the declared geometry matches the unit's factory table. PRCT_LEN is
         #    derived from the app size, so a few KB of code growth silently pushes CODE
         #    past 0xF7000; the loader then writes nothing and still reports success.
-        log "checking the declared flash geometry against the DG01's factory table"
-        python3 "${REPO_ROOT}/scripts/check_dg01_geometry.py" "${OTA_OUT}" \
+        log "checking the declared flash geometry against the ${BOARD}'s factory table"
+        python3 "${REPO_ROOT}/scripts/check_dg01_geometry.py" "${OTA_OUT}" "${CHIPKEY_ID}" --board "${BOARD}" \
             || fail "the packed image does not declare this unit's geometry — see above.
-       Most likely the app grew past the CODE window (0xF7000), or -ex_api_bin came back."
+       Most likely the app grew past the board's CODE window, or -ex_api_bin came back."
+
+        if [[ "${BOARD}" == "bg02" ]]; then
+            python3 "$REPO_ROOT/scripts/inspect_bg02_ota.py" "$STOCK_DUMP" "$OTA_OUT" \
+                || fail "BG02 factory reference or loader staging check failed"
+            log "BG02 candidate native RCSP image: ${OTA_OUT} ($(stat -c%s "${OTA_OUT}") bytes)"
+            warn "Experimental BG02 OTA. Check the target and recovery plan in docs/bg02-hardware.md."
+            log "done."
+            exit 0
+        fi
 
         # 5. Also emit a Qix-wrapped copy. Two OTA paths reach this firmware and they are
         #    NOT equivalent:
