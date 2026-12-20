@@ -7,7 +7,7 @@ compiled table; a mismatch makes pass 2 write NOTHING and still report success
 
 `PRCT_LEN` is derived from the app size, so a few KB of code growth silently pushes
 CODE from 0xF7000 to 0xF8000 and breaks the match with no visible error. Hence this
-check runs on every --board dg01 --ota build.
+check runs on both DG01 and BG02 OTA builds. BG02 uses its own 0xF9000 CODE region.
 
     check_dg01_geometry.py <flash.bin | jl_isd.bin> [chipkey_hex] [--board dg01|bg02]
 """
@@ -111,8 +111,13 @@ def _flash_bin_from_ufw(raw: bytes):
 
 
 def main(path: str, chipkey: int = 0xB165, board: str = "dg01") -> int:
+    return check_image(Path(path).read_bytes(), chipkey, board)
+
+
+def check_image(data: bytes, chipkey: int, board: str) -> int:
+    """Check the same bytes the caller will use, without re-opening a file."""
     expected = BG02_EXPECT if board == "bg02" else EXPECT
-    raw = bytearray(Path(path).read_bytes())
+    raw = bytearray(data)
     inner = _flash_bin_from_ufw(bytes(raw))
     if inner is not None:
         print(f"  (read flash.bin out of the .ufw container: {len(inner)} bytes)")

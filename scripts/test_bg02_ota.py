@@ -3,6 +3,7 @@
 import struct
 import unittest
 
+import bg02_image as image
 import inspect_bg02_ota as ota
 
 
@@ -46,3 +47,41 @@ class StagingTests(unittest.TestCase):
     def test_reject_truncated_backup(self):
         with self.assertRaises(ValueError):
             ota.check_reference(bytes(0x1FFFFF))
+
+
+class PayloadTests(unittest.TestCase):
+    @staticmethod
+    def image_bytes():
+        """A single JLFS directory containing one small app, with real CRCs."""
+        def entry(name, offset, size, data_crc, flags):
+            raw = bytearray(struct.pack(ota.geometry.ENT, 0, data_crc, offset, size,
+                                        flags, 0, 1, name, b""))
+            struct.pack_into("<H", raw, 0, ota.jl_crc16(raw[2:]))
+            return raw
+
+        app = b"test application"
+        parent = entry(b"app_dir_head", 0, 64 + len(app), 0, 0x83)
+        child = entry(b"app.bin", 64, len(app), ota.jl_crc16(app), 0x02)
+        return bytearray(image.APP_DIR) + parent + child + app
+
+    def test_matches_current_app(self):
+        raw = self.image_bytes()
+        self.assertEqual(image.check_payload(raw, b"test application"), len(raw))
+        with self.assertRaisesRegex(ValueError, "current build"):
+            image.check_payload(raw, b"stale application")
+
+    def test_single_bit_corruption(self):
+        raw = self.image_bytes()
+        raw[-1] ^= 1
+        with self.assertRaisesRegex(ValueError, "app.bin CRC"):
+            image.check_payload(raw)
+
+    def test_corrupt_app_header(self):
+        raw = self.image_bytes()
+        raw[image.APP_DIR + 32] ^= 1
+        with self.assertRaisesRegex(ValueError, "header CRC"):
+            image.check_payload(raw)
+
+    def test_truncated_app(self):
+        with self.assertRaisesRegex(ValueError, "bounds"):
+            image.check_payload(self.image_bytes()[:-1])

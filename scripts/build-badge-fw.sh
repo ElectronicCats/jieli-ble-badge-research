@@ -12,11 +12,11 @@
 #                    OTA image = Qix-wrapped fw-custom, flashed with `qix flash --oem`.
 #   dg01             DG01 wristband         — badge2_360 panel, CST816D touch, 1 button.
 #                    OTA image = vanilla .ufw, flashed with `qix rcsp-flash` (pure RCSP).
-#   bg02             BG02 / LJ733_MB_V1.5   — 240x240 SPI, 2 MiB flash (bring-up).
+#   bg02             BG02 / LJ733_MB_V1.5   — 240x240 SPI, 2 MiB flash (experimental).
 #
 # Outputs:
-#   SDK/cpu/br35/tools/app.bin   the raw app image — ALL the BLE OTA path needs
-#   SDK/output/update.ufw        native update image (USB flashing; also the DG01 OTA base)
+#   SDK/cpu/br35/tools/app.bin   the raw application (E87 repack input)
+#   SDK/output/update.ufw        native update image (USB flashing and DG01/BG02 OTA base)
 #   SDK/output/jl_isd.fw/.bin    full flash image (USB flashing)
 #   firmware-builds/*.ufw        BLE-OTA image, with --ota
 
@@ -63,7 +63,7 @@ usage: scripts/build-badge-fw.sh [options]
                        bg02  firmware-builds/custom-fw-bg02-<utc>.ufw
                              (experimental native RCSP image for V35922)
   --stock-dump PATH  original raw flash dump used for the RESFS directory.
-                     Required for BG02 OTA packaging.
+                     Required for BG02 OTA packaging (V35922, menu, b165).
   --no-menu          build the factory watch app instead of the badge menu
   -h, --help         this message
 EOF
@@ -99,6 +99,8 @@ if [[ -n "$STOCK_DUMP" && "$BOARD" != "bg02" ]]; then
     fail "--stock-dump is only supported for BG02"
 fi
 if [[ "$BOARD" == "bg02" && "$DO_OTA" == 1 ]]; then
+    [[ "$MENU" == 1 && "$CHIPKEY_ID" =~ ^[bB]165$ ]] \
+        || fail "BG02 OTA requires the menu build and chipkey b165"
     if [[ -n "$OTA_OUT" && "$OTA_OUT" -ef "$STOCK_DUMP" ]]; then
         fail "refusing to overwrite the factory backup"
     fi
@@ -119,7 +121,10 @@ if ! git -C "${SDK_ROOT}" apply --reverse --check "${REPO_ROOT}/${PATCH_REL}" 2>
 fi
 
 if [[ "${MENU}" == 1 && ! -x "${SDK_DIR}/tools/linux/isd_download" ]]; then
-    warn "SDK/tools/linux/ is missing: app.bin will be built (enough for BLE OTA),"
+    if [[ "$BOARD" == "bg02" && "$DO_OTA" == 1 ]]; then
+        fail "BG02 packaging requires the native post-build tools. Run scripts/setup-badge-build.sh."
+    fi
+    warn "SDK/tools/linux/ is missing: app.bin will be built (enough for E87 BLE OTA),"
     warn "but update.ufw / jl_isd.fw for USB flashing will not be. Run"
     warn "scripts/setup-badge-build.sh to install them."
 fi
@@ -167,7 +172,7 @@ rm -f "${APP_BIN}"
 # from both panels. Stamp the board and force a clean whenever it changes.
 prev_board=""
 [[ -f "${BOARD_STAMP}" ]] && prev_board="$(cat "${BOARD_STAMP}")"
-if [[ -n "${prev_board}" && "${prev_board}" != "${BOARD}" ]]; then
+if [[ "$prev_board" != "$BOARD" && ( -n "$prev_board" || "$BOARD" == "bg02" ) ]]; then
     log "board changed ${prev_board} -> ${BOARD}: forcing a full rebuild"
     DO_CLEAN=1
 fi
@@ -225,6 +230,9 @@ if [[ "${DO_OTA}" == 1 ]]; then
         ;;
     dg01|bg02)
         native="${SDK_DIR}/output/update.ufw"
+        if [[ "$BOARD" == "bg02" && "$native" -ot "$APP_BIN" ]]; then
+            fail "BG02 update.ufw is missing or older than app.bin. Check the post-build tools."
+        fi
         [[ -s "${native}" ]] || fail "SDK/output/update.ufw was not produced — the RCSP OTA
        image is the native .ufw itself. Install the post-build tools with
        scripts/setup-badge-build.sh and rebuild."
@@ -264,7 +272,7 @@ if [[ "${DO_OTA}" == 1 ]]; then
        Most likely the app grew past the board's CODE window, or -ex_api_bin came back."
 
         if [[ "${BOARD}" == "bg02" ]]; then
-            python3 "$REPO_ROOT/scripts/inspect_bg02_ota.py" "$STOCK_DUMP" "$OTA_OUT" \
+            python3 "$REPO_ROOT/scripts/inspect_bg02_ota.py" "$STOCK_DUMP" "$OTA_OUT" --app-bin "$APP_BIN" \
                 || fail "BG02 factory reference or loader staging check failed"
             log "BG02 candidate native RCSP image: ${OTA_OUT} ($(stat -c%s "${OTA_OUT}") bytes)"
             warn "Experimental BG02 OTA. Check the target and recovery plan in docs/bg02-hardware.md."

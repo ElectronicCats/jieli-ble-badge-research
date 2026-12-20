@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare a BG02 UFW loader with the V35922 staging window, offline only."""
+"""Check the BG02 factory reference, application and both loader windows offline."""
 
 import argparse
 from pathlib import Path
@@ -7,6 +7,7 @@ import struct
 import zlib
 
 import check_dg01_geometry as geometry
+from bg02_image import check_code
 from jltech.cipher import jl_enc_cipher, jl_sfc_cipher
 from jltech.crc import jl_crc16
 
@@ -30,6 +31,8 @@ ROUTINES = (
 def check_reference(stock):
     if len(stock) != 0x200000:
         raise ValueError("expected a 2 MiB factory backup")
+    if geometry.check_image(stock, 0xB165, "bg02"):
+        raise ValueError("unexpected BG02 factory geometry")
     code = bytearray(stock[:0xF9000])
     jl_sfc_cipher(code, 0x1000, len(code) - 0x1000, 0x1000, 0xB165)
     entry = geometry._entry(code, 0x1020)
@@ -111,14 +114,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("stock", type=Path)
     parser.add_argument("ufw", type=Path)
+    parser.add_argument("--app-bin", type=Path, help="require exact match with this build")
     args = parser.parse_args()
     try:
         check_reference(args.stock.read_bytes())
-        size = loader_size(args.ufw.read_bytes())
+        ufw = args.ufw.read_bytes()
+        size = loader_size(ufw)
         required = check_capacity(size)
-        for path in (args.stock, args.ufw):
-            if geometry.main(str(path), 0xB165, "bg02"):
-                raise ValueError(f"unexpected BG02 layout in {path}")
+        check_code(geometry._flash_bin_from_ufw(ufw),
+                   args.app_bin.read_bytes() if args.app_bin else None)
     except (OSError, ValueError, RuntimeError, struct.error) as exc:
         parser.error(str(exc))
 
