@@ -8,12 +8,15 @@ while making the custom work reproducible.
 
 ## Files
 
-- `badge-menu.patch` — the source delta (49 text files, `git diff` format, paths rooted at the SDK
-  repo root: `SDK/…`, plus `README.md` and `docs/BUILD.md`). Text sources only. Of its ~15.5 k
-  added lines, **~10.7 k are two embedded image headers** (`gatito_logo_rgb565.h`,
-  `lock_wallpaper.h`); the actual code delta is ~4.8 k lines, the bulk of it
-  `SDK/apps/common/ui/lvgl_v8/lvgl_main.c` (+1358: menu, spoofer, mouse, scanner),
-  `qix_ota_server.c` (+577) and `qix_raw_flash.c` (+351).
+- `badge-menu.patch` contains the text changes relative to the pinned SDK,
+  including driver registrations, board selection, lock-screen assets and the
+  LVGL menu. Its paths are relative to the SDK repository root.
+- [BG02 hardware notes](../../docs/bg02-hardware.md) describe the experimental
+  2 MiB target. Panel commands and timing values were transcribed from the
+  tested V35922 configuration. The inspection scripts need a private stock dump.
+
+Git treats this file as a patch with its original line endings (`-text`).
+Keep the leading space on blank context lines when regenerating it.
 
 ## Build
 

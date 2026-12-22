@@ -1,7 +1,8 @@
 # Build the custom badge firmware from source
 
-End-to-end, reproducible build of the **custom badge-menu firmware** (LVGL touch UI + BLE
-tools) for the JieLi **AC707N / BR35 e-badge (E87)**, on Linux.
+The Linux wrapper builds the **custom badge-menu firmware** for E87, DG01
+and experimental BG02 hardware. See the [BG02 notes](bg02-hardware.md#windows-build)
+for the Windows build tested on LJ733_MB_V1.5.
 
 > ⚠️ Security research / educational use only, on hardware you own — see
 > [DISCLAIMER.md](../DISCLAIMER.md).
@@ -22,6 +23,14 @@ scripts/setup-badge-build.sh                  # once: toolchain + SDK + patch + 
 scripts/build-badge-fw.sh --ota               # E87 badge  (default board)
 scripts/build-badge-fw.sh --board dg01 --ota  # DG01 wristband
 ```
+
+BG02 / LJ733_MB_V1.5 is an experimental 240 × 240, 2 MiB target. Its
+[hardware and Windows build notes](bg02-hardware.md) document the tested
+wired acquisition and recovery procedure. `scripts/build-badge-fw.sh
+--board bg02 --ota --stock-dump /path/to/private/bg02-read1.bin` produces a
+factory-geometry-checked RCSP image. A Windows build installed successfully
+over BLE on one restored V35922 badge. Review the
+[OTA trial and limitations](bg02-hardware.md#windows-ota-trial) first.
 
 First run is dominated by the 1.1 GB SDK clone — a few minutes on a good link to JieLi's CN
 infrastructure, considerably longer on a bad one. After that: **~90 s** for a clean rebuild,
@@ -100,7 +109,7 @@ For a different unit: `scripts/setup-badge-build.sh --chipkey <id>`, reading
 ## 3. Build
 
 ```sh
-scripts/build-badge-fw.sh [--board e87|dg01] [--clean] [--chipkey <id>] [--ota [PATH]] [--no-menu]
+scripts/build-badge-fw.sh [--board e87|dg01|bg02] [--stock-dump PATH] [--clean] [--chipkey <id>] [--ota [PATH]] [--no-menu]
 ```
 
 It verifies every prerequisite *before* compiling, raises `ulimit -n` itself, and checks the
@@ -108,36 +117,32 @@ artifacts afterwards — a build that produced nothing cannot report success.
 
 | Flag | Effect |
 |---|---|
-| `--board e87\|dg01` | which board to build for (default `e87`). See [Two boards](#two-boards-e87-and-dg01) |
-| `--clean` | `make clean` first (~90 s full rebuild vs ~5 s incremental) |
-| `--chipkey <id>` | `BADGE_CHIPKEY=<id>` (default `9847` for `e87`, `b165` for `dg01`; `none` to omit) |
-| `--ota [PATH]` | also package the fresh build as a flashable BLE OTA image. Default `PATH`: `firmware-builds/custom-fw-ac707n-<utc>.ufw` (e87) / `firmware-builds/custom-fw-dg01-<utc>.ufw` (dg01) |
-| `--no-menu` | build the factory watch app instead of the badge menu |
+| `--board e87\|dg01\|bg02` | Select a [hardware target](#board-comparison). The default is `e87`. |
+| `--clean` | Run `make clean` before building. |
+| `--chipkey <id>` | Defaults to `9847` for E87 and `b165` for DG01 and BG02. BG02 OTA requires `b165`. |
+| `--ota [PATH]` | Package a BLE image, by default under `firmware-builds/` with the board name and UTC timestamp. |
+| `--stock-dump PATH` | Supply the original private V35922 dump. Required for BG02 OTA packaging. |
+| `--no-menu` | Build the factory watch app. Incompatible with BG02 OTA packaging. |
 
-### Two boards: E87 and DG01
+<a id="two-boards-e87-and-dg01"></a>
 
-The same badge-menu application runs on two different AC707N units. They share the SoC, the
-360×360 round display resolution and the 4 MB flash, and **nothing else that matters to the
-drivers** — an image built for one does not work on the other:
+### Board comparison
 
-| | `--board e87` (default) | `--board dg01` |
-|---|---|---|
-| Unit | E87 / DragonJAR badge | DG01 wristband (`LJ733_MB_V1.1`) |
-| Panel driver | `lcd_qspi_st77916_320x385.c`, retargeted 360×360 | `lcd_qspi_badge2_360x360.c` (lc9855-class, `DE`/`DF` paging) |
-| Touch | AXS5106L, bit-banged I²C on **PB1/PB2** | CST816D, bit-banged I²C on **PA5/PA6** |
-| Buttons | 2 × ADKEY (3 AD windows) | 1 button on **PB7**, read through the PMU `PADC0` path |
-| Chipkey | `0x9847` | `0xB165` |
-| OTA protocol | Qix (`FD00`, opcode `0xC0`) | pure native RCSP (`AE00`, `E1…E8`) |
-| OTA image | Qix-wrapped *fw-custom* | vanilla `.ufw`, app-only, re-keyed |
-| Flash command | `qix flash <MAC> <img> --oem` | `qix rcsp-flash <MAC> <img>` |
+| | E87 (default) | DG01 | BG02 (experimental) |
+|---|---|---|---|
+| Hardware | DragonJAR badge | LJ733_MB_V1.1 wristband | LJ733_MB_V1.5 round badge |
+| Flash | 4 MiB | 4 MiB | 2 MiB |
+| Display | ST77916, 360×360 | LC9855-class, 360×360 | ST7789P3, 240×240. XL9853 untested |
+| Touch | AXS5106L, software I²C PB1/PB2 | CST816D, software I²C PA5/PA6 | CST816 series, hardware I²C0 PA6/PA5 |
+| Buttons | Two ADC keys | One digital button on PB7 | Two ADC keys on PB7 |
+| Chipkey | `0x9847` | `0xB165` | `0xB165` |
+| OTA | Qix, FD00, wrapped image | Native RCSP, AE00, app-only | Native RCSP, AE00, app-only |
+| Client | `qix flash <MAC> <img> --oem` | `qix rcsp-flash <MAC> <img>` | [Checked RCSP workflow](bg02-hardware.md#windows-ota-trial) |
 
-`--board` sets `BOARD=` on the make line, which defines `CONFIG_BADGE_BOARD_E87` or
-`CONFIG_BADGE_BOARD_DG01`. That define does exactly one thing: it flips
-`TCFG_LCD_SPI_ST77916_ENABLE` / `TCFG_LCD_SPI_BADGE2_ENABLE` in
-`board_ac707n_demo_cfg.h`. Every other board difference — the touch pins, the touch driver,
-the ADKEY thresholds, the screen size — is already gated on `TCFG_LCD_SPI_BADGE2_ENABLE` in
-`board_ac707n_demo.c`, `board/adkey_config.c` and `ui/lcd/lcd_conf.h`, so that one knob
-carries the whole board.
+`--board` selects the corresponding `CONFIG_BADGE_BOARD_*` define. It controls
+the panel and input drivers, flash layout and update path. BG02 packaging checks
+the original stock reference, both loader windows and the application bytes
+against the current build. Keep the original dump outside the repository.
 
 Switching boards **forces a full rebuild**: `BOARD=` only changes `-D` defines, which this
 SDK's Makefile does not track as a dependency, so an incremental build would silently mix
@@ -288,9 +293,9 @@ Vendor `.a` libraries are used **as shipped** — the build needs no binary libr
 
 ## 7. Per-board peripherals
 
-Both boards share `board_ac707n_demo.c`. Everything board-specific hangs off
-`TCFG_LCD_SPI_BADGE2_ENABLE`, which `--board dg01` sets (see
-`board_ac707n_demo_cfg.h`).
+All three targets share `board_ac707n_demo.c`. The following notes describe
+E87 and DG01. For BG02 see [panel selection](bg02-hardware.md#panel-selection-from-the-stock-application)
+and [input configuration](bg02-hardware.md#factory-input-configuration).
 
 ### Touch panel
 

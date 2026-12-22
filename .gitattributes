@@ -1,0 +1,3 @@
+# Patch context must retain the upstream line endings, including mixed LF/CRLF.
+patches/badge/badge-menu.patch -text
+tools/pi-pico-jl-dongle/br35-transporter/*.patch -text

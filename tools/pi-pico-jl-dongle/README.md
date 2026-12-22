@@ -1,5 +1,9 @@
 # pi-pico-jl-dongle — Pi Pico DIY Vector B dongle for JieLi BR35/AC707N
 
+**2026-12-20:** The [BR35 transporter](br35-transporter/README.md) has successfully
+acquired two identical full-flash backups from a BG02 using a Pico W. The
+original prototype described below remains available for handshake experiments.
+
 **Status:** 2026-05-18 initial setup. Foundation (0x16EF handshake + ACK detect) under construction. Final bridge approach (MSC pass-through vs USB switch IC vs manual swap) **TBD post-validation Phase 3**.
 
 **Target HW:** Badge E87 (PCB qx7613_v1.3), SoC AC707N BR35 QFN-32, exposed DP/DM pads.

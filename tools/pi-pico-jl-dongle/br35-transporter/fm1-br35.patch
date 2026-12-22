@@ -1,0 +1,693 @@
+diff --git a/src/jieli_uboot.c b/src/jieli_uboot.c
+index 8f0997b..469a96b 100644
+--- a/src/jieli_uboot.c
++++ b/src/jieli_uboot.c
+@@ -1,4 +1,4 @@
+-// JieLi WL82 UBOOT1.00 / LoaderV2 protocol, read-only subset.
++// JieLi BR35 UBOOT1.00 / LoaderV2 protocol, read-only subset.
+ // Ported from jl-uboot-tool (jltech/uboot.py, cipher.py, crc.py) and the
+ // fm-1-research-lab flow in tools/fm1_uboot_restore.py.
+ 
+@@ -11,16 +11,13 @@
+ #include "log.h"
+ #include "pio_host.h"
+ 
+-#define LOADER_ADDR 0x1C02000u
+-#define LOADER_ARG 0x0001
++#define LOADER_ADDR 0x102600u
++#define LOADER_ARG 0x0081
+ 
+ // ROM UBOOT1.00
+ #define CMD_WRITE_MEMORY 0xFB06
+-#define CMD_READ_MEMORY 0xFD07
+ #define CMD_JUMP 0xFB08
+ // LoaderV2
+-#define CMD_ERASE_SECTOR 0xFB01
+-#define CMD_WRITE_FLASH 0xFB04
+ #define CMD_READ_FLASH 0xFD05
+ #define CMD_READ_KEY 0xFC09
+ #define CMD_GET_ONLINE_DEVICE 0xFC0A
+@@ -29,8 +26,7 @@
+ 
+ #define KEEPALIVE_MS 1000   // the loader resets the chip after ~3 s without a command
+ 
+-static uint8_t loader_buf[JL_LOADER_SIZE];   // uploaded by the host (fm1t.py)
+-static uint32_t loader_len;
++#include "br35loader.h"
+ static bool loader_running;
+ static uint16_t read_chunk = JL_IO_SIZE;
+ static uint64_t last_cmd_us;
+@@ -44,17 +40,10 @@ void jl_reset(void) {
+ }
+ 
+ bool jl_have_loader(void) {
+-    return loader_len == JL_LOADER_SIZE;
+-}
+-
+-bool jl_loader_load(uint32_t off, const uint8_t *data, uint32_t len) {
+-    if (off == 0) loader_len = 0;
+-    if (off != loader_len || len > JL_LOADER_SIZE - off) return false;
+-    memcpy(&loader_buf[off], data, len);
+-    loader_len += len;
+     return true;
+ }
+ 
++
+ // CRC-16/XMODEM (poly 0x1021, no reflection), with caller-supplied init.
+ uint16_t jl_crc16(const uint8_t *data, uint32_t len, uint16_t crc) {
+     for (uint32_t i = 0; i < len; i++) {
+@@ -121,10 +110,10 @@ bool jl_ensure_loader(void) {
+         return false;
+     }
+     if (!jl_have_loader()) {
+-        dlog("JL: wl82loader not uploaded (fm1t.py --loader)");
++        dlog("JL: BR35 loader not uploaded");
+         return false;
+     }
+-    dlog("JL: uploading wl82loader (%u bytes) to %08lX", (unsigned)JL_LOADER_SIZE,
++    dlog("JL: uploading br35loader (%u bytes) to %08lX", (unsigned)JL_LOADER_SIZE,
+          (unsigned long)LOADER_ADDR);
+ 
+     // The blob is shipped already ciphered: send it raw, 512 bytes at a time.
+@@ -200,7 +189,7 @@ bool jl_info(jl_info_t *info) {
+ }
+ 
+ bool jl_flash_read(uint32_t addr, uint16_t len, uint8_t *buf) {
+-    if (len > JL_READ_MAX) return false;
++    if (!len || len > JL_READ_MAX || addr >= JL_FLASH_SIZE || len > JL_FLASH_SIZE - addr) return false;
+     if (!jl_ensure_loader()) return false;
+ 
+     uint8_t args[6];
+@@ -220,55 +209,12 @@ bool jl_flash_read(uint32_t addr, uint16_t len, uint8_t *buf) {
+     return true;
+ }
+ 
+-bool jl_flash_write_sector(uint32_t addr, const uint8_t *data) {
+-    if (addr < JL_WRITE_MIN || addr >= JL_WRITE_END || (addr % JL_SECTOR_SIZE)) {
+-        dlog("JL: write to %06lX refused (allowed: %06X-%06X, 4 KiB aligned)",
+-             (unsigned long)addr, JL_WRITE_MIN, JL_WRITE_END);
+-        return false;
+-    }
+-    if (!jl_ensure_loader()) return false;
+-
+-    uint8_t args[9];
+-    put_be32(args, addr);
+-    if (!cmd_exec(CMD_ERASE_SECTOR, args, 4)) {
+-        dlog("JL: erase %06lX failed", (unsigned long)addr);
+-        return false;
+-    }
+-
+-    for (uint32_t off = 0; off < JL_SECTOR_SIZE; off += JL_IO_SIZE) {
+-        memcpy(block, &data[off], JL_IO_SIZE);
+-        put_be32(args, addr + off);
+-        args[4] = (uint8_t)(JL_IO_SIZE >> 8);
+-        args[5] = (uint8_t)JL_IO_SIZE;
+-        args[6] = 0x00;
+-        uint16_t crc = jl_crc16(block, JL_IO_SIZE, 0);
+-        args[7] = (uint8_t)crc;          // LE
+-        args[8] = (uint8_t)(crc >> 8);
+-
+-        uint8_t cdb[16];
+-        make_cdb(cdb, CMD_WRITE_FLASH, args, sizeof(args));
+-        last_cmd_us = time_us_64();
+-        if (!fm1_host_bot(cdb, 16, false, block, JL_IO_SIZE, NULL)) {
+-            dlog("JL: write %06lX failed", (unsigned long)(addr + off));
+-            return false;
+-        }
+-    }
+-
+-    for (uint32_t off = 0; off < JL_SECTOR_SIZE; off += JL_IO_SIZE) {
+-        if (!jl_flash_read(addr + off, JL_IO_SIZE, block)) return false;
+-        if (memcmp(block, &data[off], JL_IO_SIZE) != 0) {
+-            dlog("JL: verify %06lX failed", (unsigned long)(addr + off));
+-            return false;
+-        }
+-    }
+-    return true;
+-}
+ 
+ bool jl_run_app(void) {
+     if (!loader_running) return false;
+     uint8_t args[4];
+     put_be32(args, 1);
+-    dlog("JL: RUN_APP - the FM-1 leaves UBOOT and boots its firmware");
++    dlog("JL: RUN_APP - the badge leaves UBOOT and boots its firmware");
+     // The chip may reset before it answers; either way the loader is gone.
+     cmd_exec(CMD_RUN_APP, args, sizeof(args));
+     loader_running = false;
+@@ -281,56 +227,6 @@ void jl_keepalive(void) {
+     if (!cmd_exec(CMD_GET_ONLINE_DEVICE, NULL, 0)) dlog("JL: keepalive failed");
+ }
+ 
+-//--------------------------------------------------------------------+
+-// RAM-run (ROM UBOOT1.00 stage only; requested by fm-1-research-lab)
+-//--------------------------------------------------------------------+
+-// WL82 UBOOT1.00 runs every memory write/read through jl_crc_cipher, per
+-// transfer. These refuse to run once the loader is up: it lives at
+-// LOADER_ADDR, the same address RAM-run images use, and would be clobbered.
+-
+ bool jl_loader_running(void) {
+     return loader_running;
+ }
+-
+-bool jl_rom_mem_write(uint32_t addr, const uint8_t *data, uint16_t len) {
+-    if (loader_running || !len || len > JL_IO_SIZE) return false;
+-    memcpy(block, data, len);
+-    jl_crc_cipher(block, len);
+-    uint8_t args[9];
+-    put_be32(args, addr);
+-    args[4] = (uint8_t)(len >> 8);
+-    args[5] = (uint8_t)len;
+-    args[6] = 0x00;
+-    uint16_t crc = jl_crc16(block, len, 0);
+-    args[7] = (uint8_t)crc;          // LE
+-    args[8] = (uint8_t)(crc >> 8);
+-    uint8_t cdb[16];
+-    make_cdb(cdb, CMD_WRITE_MEMORY, args, sizeof(args));
+-    last_cmd_us = time_us_64();
+-    return fm1_host_bot(cdb, 16, false, block, len, NULL);
+-}
+-
+-bool jl_rom_mem_read(uint32_t addr, uint16_t len, uint8_t *out) {
+-    if (loader_running || !len || len > JL_IO_SIZE) return false;
+-    uint8_t args[6];
+-    put_be32(args, addr);
+-    args[4] = (uint8_t)(len >> 8);
+-    args[5] = (uint8_t)len;
+-    uint8_t cdb[16];
+-    make_cdb(cdb, CMD_READ_MEMORY, args, sizeof(args));
+-    uint32_t got = 0;
+-    last_cmd_us = time_us_64();
+-    if (!fm1_host_bot(cdb, 16, true, block, len, &got) || got != len) return false;
+-    jl_crc_cipher(block, len);
+-    memcpy(out, block, len);
+-    return true;
+-}
+-
+-bool jl_rom_jump(uint32_t addr, uint16_t arg) {
+-    if (loader_running) return false;
+-    uint8_t args[6];
+-    put_be32(args, addr);
+-    args[4] = (uint8_t)(arg >> 8);
+-    args[5] = (uint8_t)arg;
+-    return cmd_exec(CMD_JUMP, args, sizeof(args));
+-}
+diff --git a/src/jieli_uboot.h b/src/jieli_uboot.h
+index e6370b8..1d101cb 100644
+--- a/src/jieli_uboot.h
++++ b/src/jieli_uboot.h
+@@ -3,23 +3,10 @@
+ #include <stdbool.h>
+ #include <stdint.h>
+ 
+-// JieLi WL82 UBOOT1.00 + wl82loader (LoaderV2), read-only subset.
+-// See docs/PROTOCOL.md. Core 1 only.
+-//
+-// Writes are limited to whole 4 KiB sectors inside the application area
+-// [JL_WRITE_MIN, JL_WRITE_END). Header/SPL/isd_config below 0x4000 and the
+-// device data from 0x93000 up are refused here, whatever the host asks.
+-// Deliberately absent: block/chip erase, chip-key write. RAM writes exist only
+-// for the loader upload and the ROM-stage RAM-run calls below (RAM, never flash).
+-
+-#define JL_CHIP_KEY 0x980F
+-#define JL_FLASH_ID 0x856014
+-#define JL_FLASH_SIZE (1024u * 1024u)
++// BR35 UBOOT1.00 and LoaderV2. Flash reads only.
++#define JL_FLASH_SIZE (2u * 1024u * 1024u)
+ #define JL_IO_SIZE 512          // loader upload and flash write chunk
+ #define JL_READ_MAX 4096        // largest READ_FLASH we issue (see jl_read_chunk)
+-#define JL_SECTOR_SIZE 0x1000
+-#define JL_WRITE_MIN 0x4000
+-#define JL_WRITE_END 0x93000
+ 
+ typedef struct {
+     uint16_t chip_key;
+@@ -30,15 +17,12 @@ typedef struct {
+ // Forget loader state (call on every new mount).
+ void jl_reset(void);
+ 
+-#define JL_LOADER_SIZE 24064    // wl82loader.bin
++#define JL_LOADER_SIZE 27648    // br35loader.bin
+ 
+ // True once the host has uploaded the whole loader.
+ bool jl_have_loader(void);
+ 
+-// Stores a loader chunk; chunks must arrive in order, starting at off 0.
+-bool jl_loader_load(uint32_t off, const uint8_t *data, uint32_t len);
+-
+-// Uploads wl82loader to RAM and jumps to it, once per mount.
++// Uploads br35loader to RAM and jumps to it, once per mount.
+ bool jl_ensure_loader(void);
+ 
+ bool jl_info(jl_info_t *info);
+@@ -53,10 +37,6 @@ uint16_t jl_read_chunk(void);
+ // buf must be word-aligned RAM.
+ bool jl_flash_read(uint32_t addr, uint16_t len, uint8_t *buf);
+ 
+-// Erases one 4 KiB sector, writes it and reads it back. Returns false (and
+-// touches nothing) if addr is outside the writable area or misaligned.
+-bool jl_flash_write_sector(uint32_t addr, const uint8_t *data);
+-
+ // LoaderV2 RUN_APP: leave UBOOT and boot the installed firmware. No write.
+ bool jl_run_app(void);
+ 
+@@ -66,11 +46,4 @@ void jl_keepalive(void);
+ 
+ uint16_t jl_crc16(const uint8_t *data, uint32_t len, uint16_t crc);
+ 
+-// RAM-run, ROM UBOOT1.00 stage only (refused once the loader runs). Memory
+-// data is ciphered/deciphered here; len <= JL_IO_SIZE. jl_rom_jump calls the
+-// code like a function and fails if it does not return within the host's
+-// transfer timeout (the ROM resets the chip after ~2 s anyway).
+ bool jl_loader_running(void);
+-bool jl_rom_mem_write(uint32_t addr, const uint8_t *data, uint16_t len);
+-bool jl_rom_mem_read(uint32_t addr, uint16_t len, uint8_t *out);
+-bool jl_rom_jump(uint32_t addr, uint16_t arg);
+diff --git a/src/main.c b/src/main.c
+index 4a16e1b..89e2538 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -23,7 +23,7 @@
+ #include "transporter_proto.h"
+ 
+ #define CONSOLE_WAIT_MS 10000
+-#define ATTACHED_PULSE_MS 6000      // as in the runs where V15 enumerated
++#define ATTACHED_PULSE_MS 20
+ #define REKEY_MAGIC 0x4B455931      // "KEY1" in watchdog scratch 0: force USB_KEY
+ 
+ // Reboots the transporter straight into USB_KEY mode even if D+ is pulled up,
+@@ -41,14 +41,13 @@ static void core1_main(void) {
+     }
+     sleep_ms(200);
+ 
+-    printf("\nFM-1 Transporter\n");
++    printf("\nBG02 BR35 read-only transporter\n");
+ #if FM1T_BOARD_DEBUGPROBE
+     printf("Debug Probe: D+=GP4 (UART TX, orange) D-=GP6 (UART RX, yellow), PIO host on PIO1\n");
+ #else
+-    printf("XIAO RP2040: D+=GP0/D6 D-=GP1/D7, PIO host on PIO1\n");
++    printf("Pico W: D+=GP0 D-=GP1, PIO host on PIO1\n");
+ #endif
+-    printf("If the FM-1 runs stock V15, leave it on: fm1t enters UBOOT via the soft key.\n");
+-    printf("Otherwise switch it OFF, and ON again once the key is running.\n");
++    printf("Switch the badge OFF, then ON once the key is running.\n");
+ 
+     recovery_init();
+ #if FM1T_HOST_ONLY
+@@ -62,9 +61,10 @@ static void core1_main(void) {
+         // A loader or UBOOT may still hold D+ for a moment after we stop
+         // talking to it; keying into that would mistake it for a fresh ROM.
+         dlog("REKEY: waiting for D+ to drop (loader watchdog / power-off)");
+-        bool dropped = recovery_wait_detached(15000);
+-        dlog("REKEY: %s; USB_KEY forced now",
+-             dropped ? "D+ dropped" : "D+ still high after 15 s - power-cycle the FM-1");
++        while (!recovery_wait_detached(15000)) {
++            dlog("REKEY: still waiting for the badge to reset");
++        }
++        dlog("REKEY: D+ dropped; USB_KEY forced now");
+         recovery_run();
+     } else if (recovery_target_attached()) {
+         dlog("D+ already pulled up (FM-1 app or a waiting UBOOT) - skipping USB_KEY");
+diff --git a/src/pio_host.c b/src/pio_host.c
+index e61b4df..3c90dc2 100644
+--- a/src/pio_host.c
++++ b/src/pio_host.c
+@@ -18,10 +18,10 @@
+ 
+ #define HOST_RHPORT 1
+ #define FM1_VID 0x4C4A
+-#define FM1_PID 0x8057
++#define FM1_PID 0x2942
+ #define FM1_V15_PID 0xC755      // stock FM-1 application (USB audio + MIDI)
+ #define XFER_TIMEOUT_MS 2000
+-#define FIRST_CBW_DELAY_MS 1500     // macOS had the device for seconds before its first CBW
++#define FIRST_CBW_DELAY_MS 50
+ #define INQUIRY_RETRY_MS 300
+ #define INQUIRY_TRIES 30
+ #define ATTACH_STATUS_MS 2000
+@@ -290,11 +290,10 @@ static bool probe_descriptors(uint8_t daddr) {
+     log_string(daddr, "product", dd.iProduct);
+     log_string(daddr, "serial", dd.iSerialNumber);
+ 
+-    mounted_is_v15 = dd.idVendor == FM1_VID && dd.idProduct == FM1_V15_PID;
+-    if (mounted_is_v15) {
+-        dlog("  stock FM-1 application; `uboot` (fm1t) or console k enters UBOOT via the soft key");
+-    } else if (dd.idVendor != FM1_VID || dd.idProduct != FM1_PID) {
++    mounted_is_v15 = false;
++    if (dd.idVendor != FM1_VID || dd.idProduct != FM1_PID) {
+         dlog("  not the JieLi UBOOT (%04X:%04X expected)", FM1_VID, FM1_PID);
++        return false;
+     }
+ 
+     if (tuh_descriptor_get_configuration_sync(daddr, 0, cfg_buf, 9) != XFER_RESULT_SUCCESS) {
+@@ -372,7 +371,7 @@ static bool probe_inquiry(uint8_t daddr) {
+     memcpy(rev, &data_buf[32], 4);
+     rev[4] = 0;
+     dlog("INQUIRY OK: vendor=\"%s\" product=\"%s\" rev=\"%s\"", vendor, product, rev);
+-    return true;
++    return strncmp(vendor, "BR35", 4) == 0 && strncmp(product, "UBOOT1.00", 9) == 0;
+ }
+ 
+ static void get_max_lun(uint8_t daddr) {
+@@ -479,6 +478,7 @@ void fm1_pio_host_task(void) {
+             uboot_ready = true;
+             rgb(false, true, false);
+             dlog("UBOOT READY: enumerated and answered INQUIRY via the PIO host.");
++            if (!jl_ensure_loader()) dlog("BR35 RAM loader failed; check the console.");
+         } else if (!mounted_addr) {
+             // detached mid-attempt; tuh_umount_cb already stopped the loop
+         } else if (inquiry_tries == 0) {
+diff --git a/src/recovery.c b/src/recovery.c
+index 43bbf36..0a8eca8 100644
+--- a/src/recovery.c
++++ b/src/recovery.c
+@@ -56,16 +56,16 @@
+ #define DP_HIGH_TIMEOUT_MS 500
+ #define PULSE_SAMPLE_US 100
+ #define PULSE_LOW_SAMPLES 3         // 300 us low = not just one of our 4 us pulses
+-#define HANDOFF_PULSE_MS 6000       // matches every proven run; try lower once M0 works
+-#define CAL_DONE_MIN_MS 1000        // a D+ drop after this long under pulses = calibration done
++#define HANDOFF_PULSE_MS 20
++#define CAL_DONE_MIN_MS 20
+ 
+ static PIO pio = pio0;
+ static uint sm_key, sm_sof, off_key, off_sof;
+ 
+ void rgb(bool r, bool g, bool b) {
+-    gpio_put(LED_R, LED_ON ? r : !r);
+-    gpio_put(LED_G, LED_ON ? g : !g);
+-    gpio_put(LED_B, LED_ON ? b : !b);
++    (void)r;
++    (void)g;
++    (void)b;
+ }
+ 
+ static void pad_setup(uint pin, enum gpio_drive_strength ds) {
+@@ -105,13 +105,13 @@ static bool probe_high(uint pin) {
+ }
+ 
+ // Polarity A: D+ is the clock (side-set), D- carries the data.
+-static void key_start(void) {
++static void key_start(bool reversed) {
+     pio_sm_set_enabled(pio, sm_key, false);
+ 
+     pio_sm_config c = KEY_CONFIG(off_key);
+     sm_config_set_set_pins(&c, PIN_DP, PIN_DM - PIN_DP + 1);
+-    sm_config_set_out_pins(&c, PIN_DM, 1);
+-    sm_config_set_sideset_pins(&c, PIN_DP);
++    sm_config_set_out_pins(&c, reversed ? PIN_DP : PIN_DM, 1);
++    sm_config_set_sideset_pins(&c, reversed ? PIN_DM : PIN_DP);
+     sm_config_set_out_shift(&c, false, false, 32);
+     sm_config_set_clkdiv(&c, (float)clock_get_hz(clk_sys) / PIO_HZ);
+ 
+@@ -244,16 +244,17 @@ void recovery_run(void) {
+     uint64_t last_status = start;
+     uint64_t last_blink = start;
+     bool blink = false;
++    bool reversed = false;
+ 
+-    key_start();
+-    dlog("KEY: sending 0x%04X, polarity A (D+ clock, D- data). Switch the FM-1 ON now.",
++    key_start(reversed);
++    dlog("KEY: sending 0x%04X with alternating clock/data polarity. Switch the badge ON now.",
+          USB_KEY_WORD);
+ 
+     for (;;) {
+         key_send_packet();
+         packets++;
+ 
+-        int s = gap_sense(PIN_DM, &alive);
++        int s = gap_sense(reversed ? PIN_DP : PIN_DM, &alive);
+ 
+         if (alive && !was_alive) {
+             dlog("data line probe responds (not proof of a target)");
+@@ -276,10 +277,17 @@ void recovery_run(void) {
+                  DP_HIGH_TIMEOUT_MS, dp(), dm());
+             alive = false;
+             was_alive = false;
+-            key_start();
++            key_start(reversed);
+             continue;
+         }
+ 
++        if (packets % 64 == 0) {
++            reversed = !reversed;
++            alive = false;
++            recovery_release_bus();
++            key_start(reversed);
++        }
++
+         uint64_t now = time_us_64();
+ 
+         if (now - last_blink > 250000) {
+@@ -324,14 +332,6 @@ void recovery_pulses_only(uint32_t ms) {
+ }
+ 
+ void recovery_init(void) {
+-    gpio_init(LED_R);
+-    gpio_set_dir(LED_R, GPIO_OUT);
+-    gpio_init(LED_G);
+-    gpio_set_dir(LED_G, GPIO_OUT);
+-    gpio_init(LED_B);
+-    gpio_set_dir(LED_B, GPIO_OUT);
+-    rgb(false, false, false);
+-
+     gpio_init(PIN_DP);
+     gpio_init(PIN_DM);
+     pad_setup(PIN_DP, GPIO_DRIVE_STRENGTH_2MA);
+diff --git a/src/transporter_proto.c b/src/transporter_proto.c
+index b2cf0c9..16be2a5 100644
+--- a/src/transporter_proto.c
++++ b/src/transporter_proto.c
+@@ -17,14 +17,9 @@
+ #define TX_SIZE 16384           // power of two
+ #define LINE_MAX 64
+ 
+-// core 0 -> core 1: one request line at a time, plus the 4 KiB payload of a
+-// `wsec` request.
++// core 0 -> core 1: one request line at a time.
+ static char rx_line[LINE_MAX];
+ static unsigned rx_len;
+-static uint8_t __attribute__((aligned(4))) sector[JL_SECTOR_SIZE];
+-static unsigned sector_fill;
+-static bool rx_binary;      // collecting a wsec/memw payload
+-static unsigned rx_expect;  // payload size: 4096 for wsec, LEN for memw
+ static char req[LINE_MAX];
+ static volatile bool req_pending;
+ 
+@@ -41,19 +36,6 @@ static uint8_t __attribute__((aligned(4))) io[JL_READ_MAX];
+ 
+ void fm1_proto_rx(const char *buf, unsigned len) {
+     for (unsigned i = 0; i < len; i++) {
+-        if (rx_binary) {
+-            unsigned n = len - i;
+-            if (n > rx_expect - sector_fill) n = rx_expect - sector_fill;
+-            memcpy(&sector[sector_fill], &buf[i], n);
+-            sector_fill += n;
+-            i += n - 1;
+-            if (sector_fill == rx_expect) {
+-                rx_binary = false;
+-                __dmb();
+-                req_pending = true;     // req already holds the wsec line
+-            }
+-            continue;
+-        }
+         char c = buf[i];
+         if (c == '\r') continue;
+         if (c != '\n') {
+@@ -78,35 +60,6 @@ void fm1_proto_rx(const char *buf, unsigned len) {
+         }
+         if (req_pending) continue;      // one request at a time; drop extras
+         memcpy(req, rx_line, sizeof(req));
+-        if (!strncmp(rx_line, "wsec ", 5)) {
+-            sector_fill = 0;
+-            rx_expect = JL_SECTOR_SIZE;
+-            rx_binary = true;           // the request fires once 4 KiB arrived
+-            continue;
+-        }
+-        if (!strncmp(rx_line, "ldr ", 4)) {
+-            // ldr <off> <len> <crc32>, then <len> raw bytes (1..4096)
+-            char *a = strchr(rx_line + 4, ' ');
+-            unsigned long n = a ? strtoul(a + 1, NULL, 0) : 0;
+-            if (n >= 1 && n <= JL_SECTOR_SIZE) {
+-                sector_fill = 0;
+-                rx_expect = (unsigned)n;
+-                rx_binary = true;
+-                continue;
+-            }
+-        }
+-        if (!strncmp(rx_line, "memw ", 5)) {
+-            // memw <addr> <len> <crc32>, then <len> raw bytes (1..4096)
+-            char *p = strchr(rx_line + 5, ' ');
+-            unsigned long n = p ? strtoul(p + 1, NULL, 0) : 0;
+-            if (n >= 1 && n <= JL_SECTOR_SIZE) {
+-                sector_fill = 0;
+-                rx_expect = (unsigned)n;
+-                rx_binary = true;
+-                continue;
+-            }
+-            // bad length: hand the line to core 1, which answers ERR
+-        }
+         __dmb();
+         req_pending = true;
+     }
+@@ -180,21 +133,6 @@ static uint32_t crc32_update(uint32_t crc, const uint8_t *p, uint32_t len) {
+     return ~crc;
+ }
+ 
+-// wsec <addr> <crc32>: write one 4 KiB sector (payload already received).
+-static void do_write_sector(uint32_t addr, uint32_t crc) {
+-    uint32_t got = crc32_update(0, sector, JL_SECTOR_SIZE);
+-    if (got != crc) {
+-        tx_line("ERR crc %08lX", (unsigned long)got);
+-        return;
+-    }
+-    if (addr < JL_WRITE_MIN || addr >= JL_WRITE_END || (addr % JL_SECTOR_SIZE)) {
+-        tx_line("ERR range");
+-        return;
+-    }
+-    dlog("PROTO: write sector %06lX", (unsigned long)addr);
+-    tx_line(jl_flash_write_sector(addr, sector) ? "OK" : "ERR write");
+-}
+-
+ static void do_read(uint32_t addr, uint32_t len) {
+     if (len == 0 || addr >= JL_FLASH_SIZE || len > JL_FLASH_SIZE - addr) {
+         tx_line("ERR range");
+@@ -239,84 +177,6 @@ static void do_read(uint32_t addr, uint32_t len) {
+ }
+ 
+ //--------------------------------------------------------------------+
+-// RAM-run (ROM UBOOT1.00 stage, before the loader)
+-//--------------------------------------------------------------------+
+-
+-// memw <addr> <len> <crc32>: payload already in sector[0..len)
+-static void do_memw(uint32_t addr, uint32_t len, uint32_t crc) {
+-    if (len < 1 || len > JL_SECTOR_SIZE) {
+-        tx_line("ERR len");
+-        return;
+-    }
+-    uint32_t got = crc32_update(0, sector, len);
+-    if (got != crc) {
+-        tx_line("ERR crc %08lX", (unsigned long)got);
+-        return;
+-    }
+-    if (jl_loader_running()) {
+-        tx_line("ERR loader-running");
+-        return;
+-    }
+-    for (uint32_t off = 0; off < len; off += JL_IO_SIZE) {
+-        uint16_t n = (uint16_t)((len - off) < JL_IO_SIZE ? (len - off) : JL_IO_SIZE);
+-        if (!jl_rom_mem_write(addr + off, &sector[off], n)) {
+-            tx_line("ERR memw at %08lX", (unsigned long)(addr + off));
+-            return;
+-        }
+-    }
+-    tx_line("OK");
+-}
+-
+-// memr <addr> <len>: DATA <len>, raw bytes, END <crc32>
+-static void do_memr(uint32_t addr, uint32_t len) {
+-    if (len < 1 || len > JL_READ_MAX) {
+-        tx_line("ERR len");
+-        return;
+-    }
+-    if (jl_loader_running()) {
+-        tx_line("ERR loader-running");
+-        return;
+-    }
+-    for (uint32_t off = 0; off < len; off += JL_IO_SIZE) {
+-        uint16_t n = (uint16_t)((len - off) < JL_IO_SIZE ? (len - off) : JL_IO_SIZE);
+-        if (!jl_rom_mem_read(addr + off, n, &io[off])) {
+-            tx_line("ERR memr at %08lX", (unsigned long)(addr + off));
+-            return;
+-        }
+-    }
+-    tx_line("DATA %lu", (unsigned long)len);
+-    tx_bytes(io, len);
+-    tx_line("END %08lX", (unsigned long)crc32_update(0, io, len));
+-}
+-
+-// ldr <off> <len> <crc32>: payload already in sector[0..len)
+-static void do_ldr(uint32_t off, uint32_t len, uint32_t crc) {
+-    uint32_t got = crc32_update(0, sector, len);
+-    if (got != crc) {
+-        tx_line("ERR crc %08lX", (unsigned long)got);
+-        return;
+-    }
+-    if (jl_loader_running()) {
+-        tx_line("ERR loader-running");
+-        return;
+-    }
+-    tx_line(jl_loader_load(off, sector, len) ? "OK" : "ERR loader-range");
+-}
+-
+-// jump <addr> <arg>: call RAM code through the ROM; it must return (< ~2 s)
+-static void do_jump(uint32_t addr, uint32_t arg) {
+-    if (jl_loader_running()) {
+-        tx_line("ERR loader-running");
+-        return;
+-    }
+-    dlog("PROTO: jump %08lX arg %04lX", (unsigned long)addr, (unsigned long)arg);
+-    uint64_t t0 = time_us_64();
+-    bool ok = jl_rom_jump(addr, (uint16_t)arg);
+-    uint32_t ms = (uint32_t)((time_us_64() - t0) / 1000);
+-    if (ok) tx_line("OK ms=%lu", (unsigned long)ms);
+-    else tx_line("ERR jump ms=%lu", (unsigned long)ms);
+-}
+-
+ void fm1_proto_poll(void) {
+     if (!req_pending) {
+         jl_keepalive();
+@@ -365,34 +225,6 @@ void fm1_proto_poll(void) {
+         }
+     } else if (!strcmp(argv[0], "runapp")) {
+         tx_line(jl_run_app() ? "OK" : "ERR no-loader");
+-    } else if (!strcmp(argv[0], "wsec") && argc == 3) {
+-        if (!fm1_host_uboot_ready()) {
+-            tx_line("ERR no-uboot");
+-        } else {
+-            do_write_sector(strtoul(argv[1], NULL, 0), strtoul(argv[2], NULL, 16));
+-        }
+-    } else if (!strcmp(argv[0], "ldr") && argc == 4) {
+-        do_ldr(strtoul(argv[1], NULL, 0), strtoul(argv[2], NULL, 0),
+-               strtoul(argv[3], NULL, 16));
+-    } else if (!strcmp(argv[0], "memw") && argc == 4) {
+-        if (!fm1_host_uboot_ready()) {
+-            tx_line("ERR no-uboot");
+-        } else {
+-            do_memw(strtoul(argv[1], NULL, 0), strtoul(argv[2], NULL, 0),
+-                    strtoul(argv[3], NULL, 16));
+-        }
+-    } else if (!strcmp(argv[0], "memr") && argc == 3) {
+-        if (!fm1_host_uboot_ready()) {
+-            tx_line("ERR no-uboot");
+-        } else {
+-            do_memr(strtoul(argv[1], NULL, 0), strtoul(argv[2], NULL, 0));
+-        }
+-    } else if (!strcmp(argv[0], "jump") && argc == 3) {
+-        if (!fm1_host_uboot_ready()) {
+-            tx_line("ERR no-uboot");
+-        } else {
+-            do_jump(strtoul(argv[1], NULL, 0), strtoul(argv[2], NULL, 0));
+-        }
+     } else {
+         tx_line("ERR unknown");
+     }
+diff --git a/src/usb_device.c b/src/usb_device.c
+index 1e6dbe9..b83d333 100644
+--- a/src/usb_device.c
++++ b/src/usb_device.c
+@@ -53,10 +53,10 @@ static char serial_str[PICO_UNIQUE_BOARD_ID_SIZE_BYTES * 2 + 1];
+ 
+ static const char *const desc_str[STR_COUNT] = {
+     [STR_MANUF] = "kurogedelic",
+-    [STR_PRODUCT] = "FM-1 Transporter",
++    [STR_PRODUCT] = "BG02 BR35 Transporter",
+     [STR_SERIAL] = serial_str,
+-    [STR_CDC0] = "FM-1 Transporter console",
+-    [STR_CDC1] = "FM-1 Transporter data",
++    [STR_CDC0] = "BG02 console",
++    [STR_CDC1] = "BG02 data",
+     [STR_RESET] = "Reset",
+ };
+ 
