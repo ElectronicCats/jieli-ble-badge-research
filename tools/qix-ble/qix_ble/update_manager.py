@@ -12,11 +12,12 @@ import binascii
 import logging
 import struct
 import time
+import sys
 from dataclasses import dataclass
 from enum import Enum
 from typing import Callable, Protocol
 
-from qix_ble.frame import QixFrame
+from qix_ble.frame import QixFrame, HEADER_LEN
 from qix_ble.errors import BadgeRejected, UfwInvalid, BleConnectionError, TimeoutError
 
 log = logging.getLogger("qix_ble.update_manager")
@@ -28,6 +29,13 @@ CMD_RET_UPDATE = 0xC1
 CMD_SEND_UPDATE_DATA = 0xC2
 CMD_RET_UPDATE_DATA = 0xC3
 CMD_RET_UPDATE_RESULT = 0xC5
+
+# OTA chunk wire size: data prefixed by LE32 size + LE32 offset, inside a Qix frame.
+CHUNK_HEADER_LEN = 8
+# Windows WinRT limits write-with-response to a 512-byte GATT attribute value.
+# BlueZ handles larger long writes, so keep the validated 1024-byte data chunks there.
+WIN_WRITE_WITH_RESPONSE_LIMIT = 512
+DEFAULT_MAX_WIRE_CHUNK = 1024
 
 QIX_MAGIC_BYTES = b"\xbc\xaf"
 WRAPPER_LEN = 27
@@ -231,7 +239,11 @@ class QixUpdater:
         #     link-layer ACK wait, app-level flow control via cmd 0xC3 sí espera.
         #   - C2→C3 cycle: ~75ms (vs 175ms con WriteWithResponse + chunk 480).
         # Resultado: 4.5x faster end-to-end vs config conservative anterior.
-        MAX_WIRE_CHUNK = 1024  # bytes de UFW data per Qix frame (sin contar 8B header chunk)
+        MAX_WIRE_CHUNK = (
+            WIN_WRITE_WITH_RESPONSE_LIMIT - HEADER_LEN - CHUNK_HEADER_LEN
+            if sys.platform == "win32"
+            else DEFAULT_MAX_WIRE_CHUNK
+        )
         self.state = UpdaterState.SENDING_CHUNKS
         offset = offset_pos
         total = len(payload)
