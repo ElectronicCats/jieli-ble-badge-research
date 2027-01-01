@@ -149,6 +149,20 @@ SDK's Makefile does not track as a dependency, so an incremental build would sil
 objects from both panels. The script stamps the board in
 `SDK/cpu/br35/tools/.badge-board` and runs `make clean` itself whenever it changes.
 
+### DG01 recovery
+
+The DG01 has a soldered battery and no reset button. If the badge freezes:
+
+- **Hold the button for 8 seconds:** restarts the badge, even if all of its software is stuck.
+- **Keep holding while it starts:** opens the Update screen. Let go once it appears.
+- **Plug in the charger:** restarts the badge if the screen is stuck. This is off while
+  charging, while the Update screen is open, for the first 10 seconds after a start, and for
+  the first minute after a restart by button or charger.
+
+Neither works while the screen is dark during an update, because the loader turns both off.
+Charge the battery well before updating. If the badge still runs an older custom build, keep
+the charger connected for that first update.
+
 ### The equivalent by hand
 
 ```sh

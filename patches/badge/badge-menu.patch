@@ -350,7 +350,7 @@ index 045b2e8..a118d48 100644
  }
  
 diff --git a/SDK/apps/common/device/key/adkey.c b/SDK/apps/common/device/key/adkey.c
-index 240fc6a..4f9a22f 100644
+index 240fc6a..6f42db8 100644
 --- a/SDK/apps/common/device/key/adkey.c
 +++ b/SDK/apps/common/device/key/adkey.c
 @@ -17,6 +17,14 @@
@@ -368,7 +368,7 @@ index 240fc6a..4f9a22f 100644
  static const struct adkey_platform_data *__this = NULL;
  
  //按键驱动扫描参数列表
-@@ -30,6 +38,81 @@ struct key_driver_para adkey_scan_param = {
+@@ -30,6 +38,88 @@ struct key_driver_para adkey_scan_param = {
      .scan_time 	  	  = 10,				//按键扫描频率, 单位: ms
  };
  
@@ -414,8 +414,7 @@ index 240fc6a..4f9a22f 100644
 +/* badge2: ONE button on PB7, wired straight to the pin -- no resistor divider, so there is
 + * no level to discriminate. The button is simply down or up.
 + *
-+ * PB7 is a P33 WKUP port and its clean digital level (P3_WKUP_LEVEL0 bit 1) follows the line
-+ * directly: 0 = pressed. That is the whole reading.
++ * The reading is the voltage the ADC has already sampled: about 0 = pressed, about 4000 = released.
 + *
 + * Everything the badge1 path below does -- a BLOCKING PMU-domain ADC conversion on every
 + * scan, minimum-level tracking, candidate levels, a dual fast/slow debounce, a WKUP confirm
@@ -435,7 +434,15 @@ index 240fc6a..4f9a22f 100644
 +    if (!__this->enable) {
 +        return NO_KEY;
 +    }
-+    kv = ((P33_CON_GET(P3_WKUP_LEVEL0) & (1u << 1)) == 0) ? __this->key_value[0] : NO_KEY;
++    /* With the 8 s reset on, presses stopped working through the wake-up level (cause not found), so use the
++     * sampled voltage, as BG02 does. Two equal scans in a row count. */
++    {
++        static u8 cand = NO_KEY, stable = NO_KEY;
++        u8 now = adc_get_value(__this->ad_channel) <= __this->ad_value[0] ? __this->key_value[0] : NO_KEY;
++        if (now == cand) { stable = now; }
++        cand = now;
++        kv = stable;
++    }
 +
 +#ifdef CONFIG_BADGE_MENU
 +    {
@@ -450,7 +457,7 @@ index 240fc6a..4f9a22f 100644
  u8 ad_get_key_value(void)
  {
      u8 i;
-@@ -39,15 +122,110 @@ u8 ad_get_key_value(void)
+@@ -39,15 +129,110 @@ u8 ad_get_key_value(void)
          return NO_KEY;
      }
  
@@ -854,7 +861,7 @@ index 61de378..a3172bc 100644
  {
      if (get_ble_work_state(cur_dev_cid) == BLE_ST_CREATE_CONN) {
 diff --git a/SDK/apps/common/third_party_profile/jieli/rcsp/ble_rcsp_server.c b/SDK/apps/common/third_party_profile/jieli/rcsp/ble_rcsp_server.c
-index 9b9bcd2..96cef74 100644
+index 9b9bcd2..d744c46 100644
 --- a/SDK/apps/common/third_party_profile/jieli/rcsp/ble_rcsp_server.c
 +++ b/SDK/apps/common/third_party_profile/jieli/rcsp/ble_rcsp_server.c
 @@ -104,20 +104,21 @@ static const uint8_t sm_min_key_size = 7;
@@ -1108,7 +1115,7 @@ index 9b9bcd2..96cef74 100644
 +             * completed deployment reboots before disconnecting, so this only fires on an abort. */
 +            {
 +                extern volatile u8 g_badge_update_active;
-+#if defined(CONFIG_BADGE_BOARD_BG02) && RCSP_UPDATE_EN
++#if (defined(CONFIG_BADGE_BOARD_BG02) || defined(CONFIG_BADGE_BOARD_DG01)) && RCSP_UPDATE_EN
 +                /* A completed loader deliberately disconnects before reboot. */
 +                if (!get_jl_update_flag())
 +#endif
@@ -2354,7 +2361,7 @@ index 61fe81a..0517645 100644
  #define RCSP_MULTI_BLE_MASTER_NUMS         						2 //range(0~2)
  
 diff --git a/SDK/apps/common/third_party_profile/jieli/rcsp/server/functions/rcsp_update/rcsp_update.c b/SDK/apps/common/third_party_profile/jieli/rcsp/server/functions/rcsp_update/rcsp_update.c
-index 0324618..cdd11ff 100644
+index 0324618..06bd014 100644
 --- a/SDK/apps/common/third_party_profile/jieli/rcsp/server/functions/rcsp_update/rcsp_update.c
 +++ b/SDK/apps/common/third_party_profile/jieli/rcsp/server/functions/rcsp_update/rcsp_update.c
 @@ -10,6 +10,7 @@
@@ -2386,7 +2393,7 @@ index 0324618..cdd11ff 100644
              if ((0 == get_charge_online_flag()) && rcsp_hd->low_battery_level && (get_self_battery_level() <= (rcsp_hd->low_battery_level % 10))) { // 防止设置low_battery_level大于10
                  can_update_flag = UPDATE_FLAG_LOW_POWER;
              }
-+#if defined(CONFIG_BADGE_BOARD_BG02) && defined(CONFIG_BADGE_MENU)
++#if (defined(CONFIG_BADGE_BOARD_BG02) || defined(CONFIG_BADGE_BOARD_DG01)) && defined(CONFIG_BADGE_MENU)
 +            /* Only accept an OTA request while the user has opened Settings > Update. */
 +            extern u8 bg02_update_try_begin(void);
 +            if (can_update_flag == UPDATE_FLAG_OK && !bg02_update_try_begin()) {
@@ -2405,7 +2412,7 @@ index 0324618..cdd11ff 100644
  #if 1//(RCSP_MODE == RCSP_MODE_SOUNDBOX)
          rcsp_update_fail_and_resume();
 +#endif
-+#if defined(CONFIG_BADGE_BOARD_BG02) && defined(CONFIG_BADGE_MENU)
++#if (defined(CONFIG_BADGE_BOARD_BG02) || defined(CONFIG_BADGE_BOARD_DG01)) && defined(CONFIG_BADGE_MENU)
 +        extern volatile u8 g_badge_update_active;
 +        g_badge_update_active = 0;
  #endif
@@ -2670,6 +2677,77 @@ index e3fc63e..6879704 100644
  #endif
  
  
+diff --git a/SDK/apps/common/ui/lvgl_v8/dg01_recover.h b/SDK/apps/common/ui/lvgl_v8/dg01_recover.h
+new file mode 100644
+index 0000000..0d1b0dd
+--- /dev/null
++++ b/SDK/apps/common/ui/lvgl_v8/dg01_recover.h
+@@ -0,0 +1,65 @@
++/* Ways out of a hang for the DG01, whose battery is soldered in. Included by lvgl_main.c only.
++ *  - button held 8 s: the chip restarts in hardware (set up in adkey_config.c).
++ *  - still held while it starts: straight to the Update screen.
++ *  - charger plugged in while the UI loop is hung: restart after 2 s. A live loop switches this off as soon as it
++ *    sees the charger, and it is off for the whole update session.
++ * The update loader switches both resets off itself before it writes. */
++#pragma once
++#include "asm/power_interface.h"
++
++static u8 g_rec_pin_start;   /* this start came from the button or the charger: the charger reset waits a minute */
++
++static void rec_cable(u8 on)
++{
++    u8 is_on = P33_CON_GET(P3_PINR_CON1) & 1;
++    if (on && !is_on) {
++        gpio_longpress_pin1_reset_config(IO_LDOIN_DET, 1, 2, 1);
++    } else if (!on && is_on) {
++        P33_CON_SET(P3_PINR_CON1, 0, 1, 0);
++    }
++}
++
++/* Every pass of the main loop. */
++static void rec_service(void)
++{
++    extern u8 get_charge_online_flag(void);
++    extern u8 get_ldo5v_online_hw(void);
++    u8 updating = g_on_update_scr || g_badge_update_active;
++    u32 up = timer_get_ms();
++    rec_cable(!updating && !get_charge_online_flag() && !get_ldo5v_online_hw() &&
++              up > (g_rec_pin_start ? 60000 : 10000));
++}
++
++static void update_open_cb(lv_event_t *e);
++
++/* Once, before the main loop. */
++static void rec_boot(void)
++{
++    extern volatile u8 g_badge_adkey_kv, g_badge_btn_ev;
++    g_rec_pin_start = is_reset_source(P33_PPINR_RST) || is_reset_source(P33_PPINR1_RST);
++    u32 t = timer_get_ms();
++    while (g_badge_adkey_kv == NO_KEY) {           /* the key scan needs a moment */
++        if ((u32)(timer_get_ms() - t) > 300) { return; }
++        os_time_dly(2);
++    }
++    t = timer_get_ms();
++    while ((u32)(timer_get_ms() - t) < 1500) {
++        if (g_badge_adkey_kv == NO_KEY) { return; }
++        os_time_dly(2);
++    }
++    while (timer_get_ms() < 6000) { os_time_dly(2); }   /* Bluetooth and the charger flag are up by then */
++    update_open_cb(NULL);
++    /* Draw it, and let go of the button without that counting as a press. */
++    lv_group_remove_all_objs(g_kp_group);
++    t = timer_get_ms();
++    while (g_badge_adkey_kv != NO_KEY && (u32)(timer_get_ms() - t) < 20000) {
++        lv_timer_handler();
++        os_time_dly(1);
++    }
++    for (int i = 0; i < 10; i++) {
++        lv_timer_handler();
++        os_time_dly(1);
++    }
++    g_badge_btn_ev = 0;
++    if (g_on_update_scr) { kp_set_one(g_update_keytgt); }
++}
 diff --git a/SDK/apps/common/ui/lvgl_v8/lock_wallpaper.h b/SDK/apps/common/ui/lvgl_v8/lock_wallpaper.h
 new file mode 100644
 index 0000000..fdf9cb1
@@ -5455,7 +5533,7 @@ index 826a990..28f0935 100644
  /*1: Enable Pinyin input method*/
  /*Requires: lv_keyboard*/
 diff --git a/SDK/apps/common/ui/lvgl_v8/lvgl_main.c b/SDK/apps/common/ui/lvgl_v8/lvgl_main.c
-index 8cbf236..2b1521c 100644
+index 8cbf236..c63ebd2 100644
 --- a/SDK/apps/common/ui/lvgl_v8/lvgl_main.c
 +++ b/SDK/apps/common/ui/lvgl_v8/lvgl_main.c
 @@ -7,6 +7,8 @@
@@ -5497,7 +5575,7 @@ index 8cbf236..2b1521c 100644
  
      int msg_p[2 + sizeof(struct key_event) / 4];
  
-@@ -977,8 +993,1698 @@ u8 lvgl_ui_is_suspended(void)
+@@ -977,8 +993,1709 @@ u8 lvgl_ui_is_suspended(void)
      return lvgl_suspend_flag;
  }
  
@@ -6313,8 +6391,12 @@ index 8cbf236..2b1521c 100644
 + * POWER_EVENT_POWER_LOW, permanently blocking every later power-off request. */
 +
 +#endif
++#if defined(CONFIG_BADGE_BOARD_BG02) || defined(CONFIG_BADGE_BOARD_DG01)
 +#ifdef CONFIG_BADGE_BOARD_BG02
 +#define UPDATE_WAIT_TEXT "BG02 UPDATE\nwaiting for connection\nbutton 1 = back"
++#else
++#define UPDATE_WAIT_TEXT "UPDATE MODE\nwaiting for connection\nbutton 1 = back"
++#endif
 +/* The single-bank SDK starts the loader at accepted E2. Serialize
 + * admission with Back in the UI task. Never call LVGL from RCSP. */
 +u8 bg02_update_try_begin(void)
@@ -6327,6 +6409,10 @@ index 8cbf236..2b1521c 100644
 +}
 +#else
 +#define UPDATE_WAIT_TEXT "UPDATE MODE\nwaiting for connection\nbutton 1 = back"
++#endif
++
++#ifdef CONFIG_BADGE_BOARD_DG01
++#include "dg01_recover.h"
 +#endif
 +
 +static void update_open_cb(lv_event_t *e)
@@ -6368,10 +6454,13 @@ index 8cbf236..2b1521c 100644
 +        rcsp_hid_att_require_encryption(0);
 +    }
 +#endif
++#ifdef CONFIG_BADGE_BOARD_DG01
++    rec_cable(0);   /* never during an update */
++#endif
 +    g_ble_want_on = 1;
 +    ble_on();
 +    lv_obj_set_style_bg_color(g_update_scr, lv_color_hex(0x0000C0), 0);   /* BLUE = v2 (dual-bank A1 OTA marker: v1 was green 0x00A000; blue confirms the 0xC0 OTA applied) */
-+#ifdef CONFIG_BADGE_BOARD_BG02
++#if defined(CONFIG_BADGE_BOARD_BG02) || defined(CONFIG_BADGE_BOARD_DG01)
 +    lv_label_set_text(g_update_lbl, UPDATE_WAIT_TEXT);
 +#else
 +    lv_label_set_text(g_update_lbl, "UPDATE MODE v2\nwaiting for connection\nbutton 1 = back");
@@ -6384,7 +6473,7 @@ index 8cbf236..2b1521c 100644
 +static void update_back_cb(lv_event_t *e)
 +{
 +    (void)e;
-+#ifdef CONFIG_BADGE_BOARD_BG02
++#if defined(CONFIG_BADGE_BOARD_BG02) || defined(CONFIG_BADGE_BOARD_DG01)
 +    local_irq_disable();
 +    u8 busy = g_badge_update_active;
 +    if (!busy) { g_on_update_scr = 0; }
@@ -7196,7 +7285,7 @@ index 8cbf236..2b1521c 100644
  #if LV_USE_MONKEY != 0
      /*Create pointer monkey test*/
      lv_monkey_config_t monkey_pointer_config;
-@@ -1025,7 +2731,9 @@ static void lvgl_main_task(void *priv)
+@@ -1025,7 +2742,9 @@ static void lvgl_main_task(void *priv)
      lv_port_fs_init();
      lv_port_disp_init(priv);
      lv_port_indev_init();
@@ -7207,7 +7296,7 @@ index 8cbf236..2b1521c 100644
      lv_ui_src_pack_mode_init();
  
  #if LV_USE_GPU_COMPRESS
-@@ -1047,12 +2755,297 @@ static void lvgl_main_task(void *priv)
+@@ -1047,12 +2766,306 @@ static void lvgl_main_task(void *priv)
  
  
      //刷新第一帧不需要事件触发
@@ -7238,7 +7327,13 @@ index 8cbf236..2b1521c 100644
 +     * Classic is closed only inside mouse_open_cb, synced with ble_on() (proven path). */
 +    {
 +        u8 upd_shown = 0xff;
++#ifdef CONFIG_BADGE_BOARD_DG01
++        rec_boot();
++#endif
 +        while (1) {
++#ifdef CONFIG_BADGE_BOARD_DG01
++            rec_service();
++#endif
 +            /* g_badge_adkey_kv is kept fresh by the key-scan system timer regardless of
 +             * display/touch state. Buttons: Button 1 = KEY_AD_NUM0 = "back",
 +             * Button 2 = KEY_AD_NUM1 = "other". */
@@ -7293,6 +7388,9 @@ index 8cbf236..2b1521c 100644
 +            bg02_power_tick();
 +#endif
 +            while (g_charge_active) {   /* the charge screen owns the display until USB goes away */
++#ifdef CONFIG_BADGE_BOARD_DG01
++                rec_cable(0);
++#endif
 +                badge_charge_tick();    /* key peek + 5 s timeout + unplug check */
 +                lv_timer_handler();     /* keep redraws + the touch read_timer alive */
 +                os_time_dly(1);
@@ -16525,7 +16623,7 @@ index ec6407a..77321cf 100644
  const lv_font_t lv_font_montserrat_36 = {
  #else
 diff --git a/SDK/apps/common/update/update.c b/SDK/apps/common/update/update.c
-index 750ca30..6ed76a3 100644
+index 750ca30..828c48c 100644
 --- a/SDK/apps/common/update/update.c
 +++ b/SDK/apps/common/update/update.c
 @@ -279,6 +279,11 @@ int update_result_deal()
@@ -16540,16 +16638,24 @@ index 750ca30..6ed76a3 100644
  #if CONFIG_DEBUG_ENABLE
  #if TCFG_APP_BT_EN
      u8 check_update_param_len(void);
-@@ -718,6 +723,40 @@ static void update_exit_common_handle(int type, void *priv)
+@@ -718,6 +723,48 @@ static void update_exit_common_handle(int type, void *priv)
      ota_status = 0;
  }
  
-+#if defined(CONFIG_BADGE_BOARD_BG02) && defined(CONFIG_BADGE_MENU)
++#if (defined(CONFIG_BADGE_BOARD_BG02) || defined(CONFIG_BADGE_BOARD_DG01)) && defined(CONFIG_BADGE_MENU)
 +/* The factory VM is 44 KiB. V35922 staged its BLE loader in this RESFS
 + * tail on LJ733_MB_V1.5. Keep the factory resource volume and FDB intact.
 + * Addresses passed by the SDK are absolute, as in reusable_update.c. */
++#ifdef CONFIG_BADGE_BOARD_DG01
++/* DG01: same idea, 4 MiB map. The factory updater stages at 0x3DD000..0x3EF000, in the
++ * unused tail of RESFS (ends 0x3FB000). Our FDB ends at 0x358000. Staging here keeps the
++ * loader out of the live VM, where a bond saved mid-download trips the vm.c assert. */
++#define BG02_LOADER_START 0x3dd000u
++#define BG02_LOADER_END   0x3fb000u
++#else
 +#define BG02_LOADER_START 0x1dd000u
 +#define BG02_LOADER_END   0x1fb000u
++#endif
 +extern u32 sfc_read(u8 *buf, u32 addr, u32 len);
 +extern u32 sfc_write(const u8 *buf, u32 addr, u32 len);
 +extern bool sfc_erase(int cmd, u32 addr);
@@ -16581,12 +16687,12 @@ index 750ca30..6ed76a3 100644
  static void update_common_state_cbk(update_mode_info_t *info, u32 state, void *priv)
  {
      int type = info->type;
-@@ -751,7 +790,17 @@ static void update_common_state_cbk(update_mode_info_t *info, u32 state, void *p
+@@ -751,7 +798,17 @@ static void update_common_state_cbk(update_mode_info_t *info, u32 state, void *p
          update_exit_common_handle(info->type, priv);
          break;
      case EX_UPDATE_CH_UPDATE_START:
 -#if (CONFIG_REUSABLE_RESERVE)
-+#if defined(CONFIG_BADGE_BOARD_BG02) && defined(CONFIG_BADGE_MENU)
++#if (defined(CONFIG_BADGE_BOARD_BG02) || defined(CONFIG_BADGE_BOARD_DG01)) && defined(CONFIG_BADGE_MENU)
 +        if (priv && type == BLE_APP_UPDATA) {
 +            loader_area_t *area = priv;
 +            area->type = 0;
@@ -16780,10 +16886,10 @@ index 0375c1f..43bd82d 100644
              /*拔出时退出床头时钟*/
  #if 0
 diff --git a/SDK/apps/watch/board/adkey_config.c b/SDK/apps/watch/board/adkey_config.c
-index 5792ccd..e61b839 100644
+index 5792ccd..a748370 100644
 --- a/SDK/apps/watch/board/adkey_config.c
 +++ b/SDK/apps/watch/board/adkey_config.c
-@@ -74,73 +74,62 @@ const struct adkey_platform_data *get_adkey_platform_data()
+@@ -74,73 +74,64 @@ const struct adkey_platform_data *get_adkey_platform_data()
          return &platform_data;
      }
  
@@ -16844,7 +16950,9 @@ index 5792ccd..e61b839 100644
 -        ordering_res[i][0] =  info.cfg_key_list[i].res;
 -        ordering_res[i][1] =  i;
 -        /* printf("ordering_res:%d,s_number:%d\n", ordering_res[i][0], ordering_res[i][1]); */
--    }
++    for (u8 k = 2; k < CONFIG_ADKEY_MAX_NUM; k++) {
++        platform_data.ad_value[k] = 0xffff;
+     }
 -    //按电阻从小到大排序,序号要跟随电阻值
 -    for (i = 0; i < key_numbers - 1; i++) {
 -        for (j = 0; j < key_numbers - 1 - i; j++) {
@@ -16858,11 +16966,16 @@ index 5792ccd..e61b839 100644
 -                ordering_res[j + 1][1] = tmp;
 -            }
 -        }
-+    for (u8 k = 2; k < CONFIG_ADKEY_MAX_NUM; k++) {
-+        platform_data.ad_value[k] = 0xffff;
-     }
+-    }
+-
+-    /*for test查看排序后的数据*/
+-    /* for (i = 0; i < key_numbers; i++) { */
+-    /*     printf("after ordering res:%d,s_number:%d\n", ordering_res[i][0], ordering_res[i][1]); */
+-    /* } */
 +    platform_data.long_press_enable = 1;
 +#elif defined(CONFIG_BADGE_BOARD_DG01)
++    /* Held for 8 s, the button restarts the chip in hardware, even with the software hung (as BG02 does). */
++    platform_data.long_press_enable = 1;
 +    /* badge 2 has ONE physical button on PB7. Measured AD when pressed ~350..1150 (bounces
 +     * higher; press_min tracks the minimum). Collapsed to a single key window -> one
 +     * consistent key. The anti-glitch floor of 0 lives in adkey.c. Unused slots = 0xffff
@@ -16876,11 +16989,6 @@ index 5792ccd..e61b839 100644
 +    platform_data.ad_value[2] = 1500;  platform_data.key_value[2] = KEY_AD_NUM1;  // button 2  (572..1500)
 +#endif
  
--    /*for test查看排序后的数据*/
--    /* for (i = 0; i < key_numbers; i++) { */
--    /*     printf("after ordering res:%d,s_number:%d\n", ordering_res[i][0], ordering_res[i][1]); */
--    /* } */
--
 -    //配置 ad判断值与key值
 -    u16 tmp_value1, tmp_value2;
 -    for (i = 0; i < key_numbers; i++) {
@@ -25969,10 +26077,10 @@ index 0000000..828ec24
 +
 +#endif
 diff --git a/SDK/apps/watch/board/br35/sdk_config.h b/SDK/apps/watch/board/br35/sdk_config.h
-index 7c1c44f..2993c60 100644
+index 7c1c44f..c2b3b4f 100644
 --- a/SDK/apps/watch/board/br35/sdk_config.h
 +++ b/SDK/apps/watch/board/br35/sdk_config.h
-@@ -14,8 +14,8 @@
+@@ -14,10 +14,14 @@
  // ------------板级配置.json------------
  #define TCFG_DEBUG_UART_ENABLE 1 // 调试串口
  #if TCFG_DEBUG_UART_ENABLE
@@ -25981,9 +26089,15 @@ index 7c1c44f..2993c60 100644
 +#define TCFG_DEBUG_UART_TX_PIN IO_PORTA_04 // output IO  (badge: PA4 is the exposed debug pin; was IO_PORTB_03)
 +#define TCFG_DEBUG_UART_BAUDRATE 115200 // baud  (badge: 115200; was 2000000)
  #define TCFG_EXCEPTION_LOG_ENABLE 1 // 打印异常信息
++#ifdef CONFIG_BADGE_BOARD_DG01
++#define TCFG_EXCEPTION_RESET_ENABLE 1 // no reset button and a soldered battery: restart, never halt
++#else
  #define TCFG_EXCEPTION_RESET_ENABLE 0 // 异常自动复位
++#endif
  #define TCFG_CONFIG_DEBUG_RECORD_ENABLE 0 // 异常存flash
-@@ -31,8 +31,13 @@
+ #define TCFG_EXCEPTION_CODE_AT_RAM 1 // 异常代码放RAM
+ #endif // TCFG_DEBUG_UART_ENABLE
+@@ -31,8 +35,13 @@
  
  #define CONFIG_SPI_DATA_WIDTH 4 // flash通信
  #define CONFIG_SPI_MODE 1 // flash模式
@@ -25998,7 +26112,7 @@ index 7c1c44f..2993c60 100644
  #define CONFIG_FLASH_DTR_EN 1 // flash-dtr使能
  #define CONFIG_FLASH_WPS_EN 0 // flash-上电写保护使能
  #define CONFIG_VOTP_SIZE 128 // votp size（Byte）
-@@ -74,11 +79,11 @@
+@@ -74,11 +83,11 @@
  #define TCFG_USB_SLAVE_HID_ENABLE 1 // HID使能
  #define MSD_BLOCK_NUM 1 // MSD缓存块数
  #define USB_AUDIO_VERSION USB_AUDIO_VERSION_1_0 // UAC协议版本
@@ -26012,7 +26126,7 @@ index 7c1c44f..2993c60 100644
  #define MIC_AUDIO_RATE_NUM 1 // MIC采样率列表
  #define MIC_AUDIO_RES 16 // MIC位宽1
  #define MIC_AUDIO_RES_2 0 // MIC位宽2
-@@ -162,31 +167,31 @@
+@@ -162,31 +171,31 @@
  
  // ------------电源配置.json------------
  #define TCFG_CLOCK_OSC_HZ 24000000 // 晶振频率
@@ -26053,7 +26167,7 @@ index 7c1c44f..2993c60 100644
  #define TCFG_RECHARGE_VOLTAGE 4000 // 复充电压(mV)
  #define TCFG_LDOIN_PULLDOWN_EN 1 // 下拉电阻开关
  #define TCFG_LDOIN_PULLDOWN_LEV CHARGE_PULLDOWN_200K // 下拉电阻档位
-@@ -201,17 +206,35 @@
+@@ -201,17 +210,35 @@
  // ------------电源配置.json------------
  
  // ------------LCD_UI配置.json------------
@@ -26092,7 +26206,7 @@ index 7c1c44f..2993c60 100644
  // ------------LCD_UI配置.json------------
  
  // ------------蓝牙配置.json------------
-@@ -221,29 +244,37 @@
+@@ -221,29 +248,37 @@
  #define TCFG_BT_PAGE_TIMEOUT 8 // 单次回连时间(s)
  #define TCFG_BT_POWERON_PAGE_TIME 30 // 开机回连超时(s)
  #define TCFG_BT_TIMEOUT_PAGE_TIME 120 // 超距断开回连超时(s)
@@ -26141,7 +26255,7 @@ index 7c1c44f..2993c60 100644
  #define TCFG_USER_EMITTER_ENABLE 0 // 发射器开关
  #define CONFIG_BT_MODE 1 // 模式选择
  #define TCFG_NORMAL_SET_DUT_MODE 0 // NORMAL模式下使能DUT测试
-@@ -260,9 +291,21 @@
+@@ -260,9 +295,21 @@
  #define TCFG_USER_BLE_ENABLE 1 // BLE
  #if TCFG_USER_BLE_ENABLE
  #define TCFG_BT_BLE_TX_POWER 5 // 最大发射功率
@@ -26163,7 +26277,7 @@ index 7c1c44f..2993c60 100644
  #define TCFG_BLE_ADV_DYNAMIC_SWITCH 1 // BLE广播动态调整
  #endif // TCFG_USER_BLE_ENABLE
  
-@@ -281,7 +324,7 @@
+@@ -281,7 +328,7 @@
  #define TCFG_DEV_UPDATE_EN 0 // 设备升级（USB、SD卡）
  #define TCFG_COMPELTE_UFW_NAND_EN 0 // 升级文件存放本地触发升级（nandflash）
  #define TCFG_COMPELTE_UFW_NOR_EN 0 // 升级文件存放本地触发升级（norflash升级）
@@ -26172,7 +26286,7 @@ index 7c1c44f..2993c60 100644
  #define TCFG_NORFLASH_UPDATE_EN 0 // norflash_flash升级，目前功能没用到
  #define TCFG_UPDATE_RESOURCE_EN 1 // 升级资源（除代码以外的其他部分）
  #define TCFG_TEST_BOX_WIRELESS_EN 1 // 测试盒无线升级
-@@ -323,16 +366,16 @@
+@@ -323,16 +370,16 @@
  #define TCFG_DEC_MP3_ENABLE 0 // MP3
  #define TCFG_DEC_AAC_ENABLE 0 // AAC
  #define TCFG_DEC_F2A_ENABLE 0 // F2A
@@ -26577,6 +26691,42 @@ index 415f592..4bb9f0a 100644
  	apps/common/third_party_profile/jieli/rcsp/ble_rcsp_multi_client.c \
  	apps/common/third_party_profile/jieli/rcsp/adv/ble_rcsp_adv.c \
  	apps/common/third_party_profile/jieli/rcsp/rcsp_functions/rcsp.c \
+diff --git a/SDK/cpu/br35/charge/charge.c b/SDK/cpu/br35/charge/charge.c
+index e34976b..ed8cb52 100644
+--- a/SDK/cpu/br35/charge/charge.c
++++ b/SDK/cpu/br35/charge/charge.c
+@@ -115,6 +115,11 @@ void set_charge_poweron_en(u32 onOff)
+ 
+ void charge_check_and_set_pinr(u8 level)
+ {
++#if defined(CONFIG_BADGE_BOARD_DG01) && defined(CONFIG_BADGE_MENU)
++    /* dg01_recover.h owns this pin reset. Flipping its level on plug-in would cancel the restart of a badge whose
++     * UI loop hangs while this driver still runs. */
++    return;
++#endif
+     u8 reg;
+     reg = P33_CON_GET(P3_PINR_CON1);
+     //开启LDO5V_DET长按复位
+diff --git a/SDK/cpu/br35/setup.c b/SDK/cpu/br35/setup.c
+index feb03c8..8be0a96 100644
+--- a/SDK/cpu/br35/setup.c
++++ b/SDK/cpu/br35/setup.c
+@@ -115,13 +115,14 @@ void early_puts(char *s)
+ 
+ void cpu_assert_debug()
+ {
+-#if CONFIG_DEBUG_ENABLE
++#if CONFIG_DEBUG_ENABLE && !TCFG_EXCEPTION_RESET_ENABLE
+     log_flush();
+     local_irq_disable();
+     while (1);
+ #else
+     P3_PCNT_SET0 = 0xac;
+     cpu_reset();
++    while (1);   /* never reached; marks this noreturn, which saves ~3 KB of CODE */
+ #endif
+ }
+ 
 diff --git a/SDK/cpu/br35/tools/download.c b/SDK/cpu/br35/tools/download.c
 index 6956fdc..004ddab 100644
 --- a/SDK/cpu/br35/tools/download.c
